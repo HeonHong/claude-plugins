@@ -1,0 +1,87 @@
+// run-worker 테스트. 진짜 codex·agy 대신 가짜 실행 파일을 PATH 앞에 둔다(토큰을 쓰지 않는다).
+// 실행: node --test team-workflow/tests/run-worker.test.js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const BIN = path.resolve(__dirname, '..', 'bin', 'run-worker');
+
+function setup(t, fakes) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'run-worker '));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const bin = path.join(base, 'bin'); const home = path.join(base, 'home'); const dir = path.join(base, 'work');
+  for (const d of [bin, home, dir]) fs.mkdirSync(d);
+  for (const [name, body] of Object.entries(fakes)) {
+    fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n{ echo "$@" | tr '\\n' ' ' | sed 's/ $//'; echo; } >> "${base}/${name}.args"\n${body}\n`, { mode: 0o755 });
+  }
+  const run = (args, brief = '할 일') => {
+    const r = spawnSync(BIN, args, { input: brief, encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } });
+    let out = null; try { out = JSON.parse(r.stdout.trim().split('\n').pop()); } catch {}
+    return { status: r.status, out, stderr: r.stderr };
+  };
+  const args = name => fs.existsSync(path.join(base, `${name}.args`)) ? fs.readFileSync(path.join(base, `${name}.args`), 'utf8') : '';
+  return { run, dir, args };
+}
+
+const CODEX_OK = `out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done; cat > /dev/null
+echo '{"type":"thread.started","thread_id":"t-111"}'; echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'; echo 결과 > "$out"`;
+const AGY_OK = `echo '{"conversation_id":"c-222","status":"SUCCESS","response":"검증 결과","usage":{"total_tokens":5}}'`;
+
+test('사용법 오류는 작업자를 부르지 않고 2로 끝난다', t => {
+  const { run, dir, args } = setup(t, { codex: CODEX_OK });
+  assert.equal(run(['deploy', '--dir', dir, '--issue', 'AGSAAS-1']).status, 2);
+  assert.equal(run(['implement', '--dir', '/없는/경로', '--issue', 'AGSAAS-1']).status, 2);
+  assert.equal(run(['implement', '--dir', dir, '--issue', 'x; rm -rf /']).status, 2);
+  assert.equal(run(['implement', '--dir', dir, '--issue', 'AGSAAS-1', '--model', 'gpt-6.2-astra']).status, 2);
+  assert.equal(run(['implement', '--dir', dir, '--issue', 'AGSAAS-1'], '  \n').status, 2);
+  assert.equal(run(['implement', '--dir', dir, '--issue', 'AGSAAS-1', '--effort', 'ultra']).status, 2);
+  assert.equal(args('codex'), '');
+});
+
+test('implement: Codex 를 사용자 설정 없이 부르고, 두 번째부터는 같은 대화를 이어 간다', t => {
+  const { run, dir, args } = setup(t, { codex: CODEX_OK });
+  const first = run(['implement', '--dir', dir, '--issue', 'AGSAAS-1']);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.out.session_id, 't-111'); assert.equal(first.out.model, 'gpt-6.2-sol');
+  assert.equal(fs.readFileSync(first.out.result_file, 'utf8').trim(), '결과');
+  assert.match(args('codex'), /^exec -s workspace-write --ignore-user-config --json -m gpt-6.2-sol/);
+  run(['implement', '--dir', dir, '--issue', 'AGSAAS-1', '--model', 'gpt-6.1-sol']);
+  assert.match(args('codex').split('\n')[1], /^exec resume --ignore-user-config --json -m gpt-6.1-sol -o .+ t-111 -$/);
+  run(['implement', '--dir', dir, '--issue', 'AGSAAS-1', '--new', '--model', 'gpt-6-luna', '--effort', 'low']);
+  assert.match(args('codex').split('\n')[2], /^exec -s workspace-write --ignore-user-config --json -m gpt-6-luna -c model_reasoning_effort="low"/);
+});
+
+test('verify: agy 를 plan 모드로 부르고 응답을 결과 파일로 남긴다', t => {
+  const { run, dir, args } = setup(t, { agy: AGY_OK });
+  const r = run(['verify', '--dir', dir, '--issue', 'AGSAAS-2']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.out.worker, 'agy'); assert.equal(r.out.session_id, 'c-222');
+  assert.equal(fs.readFileSync(r.out.result_file, 'utf8').trim(), '검증 결과');
+  assert.match(args('agy'), /--mode plan/); assert.match(args('agy'), /--model gemini-4-hydrogen-medium/);
+  run(['verify', '--dir', dir, '--issue', 'AGSAAS-2']);
+  assert.match(args('agy').split('\n')[1], /--conversation c-222/);
+});
+
+test('한도·인증 문제는 3(작업자 사용 불가), 그 밖의 실패는 1', t => {
+  const quota = setup(t, { agy: `echo '{"conversation_id":"","status":"ERROR","response":"","error":"quota exceeded"}'; exit 1` });
+  const q = quota.run(['verify', '--dir', quota.dir, '--issue', 'AGSAAS-3']);
+  assert.equal(q.status, 3); assert.equal(q.out.status, 'unavailable');
+  const broken = setup(t, { codex: `cat > /dev/null; echo '{"type":"thread.started","thread_id":"t-9"}'; echo 'panic: boom' >&2; exit 1` });
+  const b = broken.run(['implement', '--dir', broken.dir, '--issue', 'AGSAAS-3']);
+  assert.equal(b.status, 1); assert.equal(b.out.status, 'failed');
+});
+
+test('새 대화에는 작업 원칙을 붙이고, 이어 가는 대화에는 브리프만 보낸다', t => {
+  const { run, dir } = setup(t, { codex: CODEX_OK, agy: AGY_OK });
+  const first = run(['implement', '--dir', dir, '--issue', 'AGSAAS-4'], '로그인 버그를 고쳐라');
+  const sent1 = fs.readFileSync(path.join(first.out.log_dir, 'brief.md'), 'utf8');
+  assert.match(sent1, /# 구현 원칙/); assert.match(sent1, /하네스 파일/); assert.match(sent1, /# 이번 작업\n\n로그인 버그를 고쳐라/);
+  assert.doesNotMatch(sent1, /^---\nname:/);
+  const second = run(['implement', '--dir', dir, '--issue', 'AGSAAS-4'], '지적을 반영하라');
+  assert.equal(fs.readFileSync(path.join(second.out.log_dir, 'brief.md'), 'utf8').trim(), '지적을 반영하라');
+  const v = run(['verify', '--dir', dir, '--issue', 'AGSAAS-4'], '검증하라');
+  assert.match(fs.readFileSync(path.join(v.out.log_dir, 'brief.md'), 'utf8'), /# 코드 검증[\s\S]*파일을 고치지 않는다/);
+});
