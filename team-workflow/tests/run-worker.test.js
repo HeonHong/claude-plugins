@@ -65,7 +65,18 @@ test('verify: agy 를 plan 모드로 부르고 응답을 결과 파일로 남긴
   assert.match(args('agy').split('\n')[1], /--conversation c-222/);
 });
 
-test('한도·인증 문제는 3(작업자 사용 불가), 그 밖의 실패는 1', t => {
+test('로그인 문제는 4, 네트워크 차단은 5 — 대체하지 않고 사람에게 알릴 것', t => {
+  const login = setup(t, { codex: `cat > /dev/null; echo 'Error: 401 Unauthorized — please log in again' >&2; exit 1` });
+  const l = login.run(['implement', '--dir', login.dir, '--issue', 'AGSAAS-5']);
+  assert.equal(l.status, 4); assert.equal(l.out.status, 'login_required');
+  const net = setup(t, { agy: `echo '{"conversation_id":"","status":"ERROR","response":"","error":"Post https://example.invalid: Forbidden"}'; exit 1` });
+  const n = net.run(['verify', '--dir', net.dir, '--issue', 'AGSAAS-5']);
+  assert.equal(n.status, 5); assert.equal(n.out.status, 'network_blocked');
+  const noisy = setup(t, { codex: `cat > /dev/null; echo '{"type":"item.completed","item":{"text":"테스트에서 401 Unauthorized 응답을 기대한다"}}'; echo boom >&2; exit 1` });
+  assert.equal(noisy.run(['implement', '--dir', noisy.dir, '--issue', 'AGSAAS-5']).status, 1);
+});
+
+test('사용 한도는 3(Claude 로 대체), 그 밖의 실패는 1', t => {
   const quota = setup(t, { agy: `echo '{"conversation_id":"","status":"ERROR","response":"","error":"quota exceeded"}'; exit 1` });
   const q = quota.run(['verify', '--dir', quota.dir, '--issue', 'AGSAAS-3']);
   assert.equal(q.status, 3); assert.equal(q.out.status, 'unavailable');

@@ -18,7 +18,9 @@
 #
 # 표준 출력: 한 줄 JSON {worker, model, session_id, status, result_file, log_dir, usage}
 # 종료 코드: 0 완료 / 1 작업자가 작업을 끝내지 못함(결과 확인 필요) / 2 사용법 오류
-#            3 작업자를 쓸 수 없음(한도·인증·네트워크·시간 초과) → 메인은 Claude 쪽으로 대체한다
+#            3 작업자를 지금 쓸 수 없음(사용 한도·시간 초과) → 메인은 Claude 쪽으로 대체한다
+#            4 로그인 필요(인증 만료·로그아웃) → 메인은 멈추고 사용자에게 어느 작업자에 로그인할지 알린다
+#            5 네트워크 차단(프록시 403·연결 실패) → 메인은 멈추고 막힌 호스트를 사용자에게 알린다
 set -u
 
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -85,9 +87,25 @@ $BRIEF"
 fi
 printf '%s\n' "$BRIEF" > "$LOG_DIR/brief.md"
 
-# 한도·인증·네트워크 문제로 작업자 자체를 쓸 수 없는지 판단한다.
-unavailable() {
-    grep -qiE 'usage limit|rate limit|quota|exceeded|429|401|403|Forbidden|unauthori[sz]ed|not logged in|login required|Eligibility check failed|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|tunnel|timed out|deadline exceeded' "$@" 2>/dev/null
+# 작업자 자체를 쓸 수 없는 이유를 가른다. 사람이 할 일(로그인·프록시 허용)은 대체하지 않고 알린다.
+#   login: 인증 만료·로그아웃  network: 프록시 차단·연결 실패  quota: 사용 한도  (해당 없으면 빈 문자열)
+classify() {
+    if grep -qiE '401|unauthori[sz]ed|not logged in|login required|please (log|sign) ?in|re-?authenticate|token (has )?expired|invalid_grant|refresh token' "$@" 2>/dev/null; then echo login
+    elif grep -qiE '403|Forbidden|tunnel|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|could not resolve host|network is unreachable' "$@" 2>/dev/null; then echo network
+    elif grep -qiE 'usage limit|rate limit|quota|exceeded|429|resource.?exhausted' "$@" 2>/dev/null; then echo quota
+    fi
+}
+
+# 실패를 분류해 출력하고 종료한다. $1=작업자 $2=모델 $3=세션 $4=사용량 $5=종료 코드, 나머지=볼 로그
+finish_failure() {
+    w=$1 m=$2 sid=$3 u=$4 rc=$5; shift 5
+    case "$(classify "$@")" in
+        login) emit "$w" "$m" "$sid" login_required "$u"; exit 4 ;;
+        network) emit "$w" "$m" "$sid" network_blocked "$u"; exit 5 ;;
+        quota) emit "$w" "$m" "$sid" unavailable "$u"; exit 3 ;;
+    esac
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then emit "$w" "$m" "$sid" timeout "$u"; exit 3; fi
+    emit "$w" "$m" "$sid" failed "$u"; exit 1
 }
 
 emit() { # worker model session status usage_json
@@ -111,10 +129,9 @@ if [ "$ROLE" = implement ]; then
     [ -n "$SID" ] && printf '%s' "$SID" > "$STATE"
     USAGE=$(grep -o '"usage":{[^}]*}' "$LOG_DIR/events.jsonl" | tail -1 | sed 's/^"usage"://')
     if [ $rc -eq 0 ] && [ -s "$RESULT" ]; then emit codex "$MODEL" "$SID" done "${USAGE:-null}"; exit 0; fi
-    if [ $rc -eq 124 ] || [ $rc -eq 137 ] || unavailable "$LOG_DIR/stderr.log" "$LOG_DIR/events.jsonl"; then
-        emit codex "$MODEL" "$SID" unavailable "${USAGE:-null}"; exit 3
-    fi
-    emit codex "$MODEL" "$SID" failed "${USAGE:-null}"; exit 1
+    # events.jsonl 에는 작업 내용(코드·로그)이 섞여 오판할 수 있어 오류 이벤트만 본다.
+    grep -E '"type":"(error|turn.failed)"' "$LOG_DIR/events.jsonl" > "$LOG_DIR/errors.jsonl" 2>/dev/null
+    finish_failure codex "$MODEL" "$SID" "${USAGE:-null}" "$rc" "$LOG_DIR/stderr.log" "$LOG_DIR/errors.jsonl"
 fi
 
 # verify — agy, 읽기 전용(plan 모드). 한 작업의 검증은 한 대화로 이어 간다(새 대화는 캐시가 없다).
@@ -132,7 +149,4 @@ printf '%s' "$OUT" | jq -r '.response // empty' > "$RESULT" 2>/dev/null
 [ -n "$SID" ] && printf '%s' "$SID" > "$STATE"
 if [ $rc -eq 0 ] && [ "$STATUS" != ERROR ] && [ -s "$RESULT" ]; then emit agy "$MODEL" "$SID" done "${USAGE:-null}"; exit 0; fi
 printf '%s' "$OUT" | jq -r '.error // empty' >> "$LOG_DIR/stderr.log" 2>/dev/null
-if [ $rc -eq 124 ] || [ $rc -eq 137 ] || unavailable "$LOG_DIR/stderr.log"; then
-    emit agy "$MODEL" "$SID" unavailable "${USAGE:-null}"; exit 3
-fi
-emit agy "$MODEL" "$SID" failed "${USAGE:-null}"; exit 1
+finish_failure agy "$MODEL" "$SID" "${USAGE:-null}" "$rc" "$LOG_DIR/stderr.log"
