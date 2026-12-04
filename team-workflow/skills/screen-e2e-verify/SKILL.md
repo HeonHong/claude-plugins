@@ -1,5 +1,5 @@
 ---
-name: screen-verify
+name: screen-e2e-verify
 description: 배포된 dev 화면을 브라우저로 직접 열어 확인하고 보고하는 절차. 여러 사용자·기기가 얽힌 시나리오의 세션 격리 포함. merge 뒤 화면 검증이나 "화면에 보인다"고 보고할 때 부른다.
 ---
 
