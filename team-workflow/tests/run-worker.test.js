@@ -17,13 +17,14 @@ function setup(t, fakes) {
   for (const [name, body] of Object.entries(fakes)) {
     fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n{ echo "$@" | tr '\\n' ' ' | sed 's/ $//'; echo; } >> "${base}/${name}.args"\n${body}\n`, { mode: 0o755 });
   }
+  const git = (...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
   const run = (args, brief = '할 일') => {
     const r = spawnSync('bash', [BIN, ...args], { input: brief, encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } });
     let out = null; try { out = JSON.parse(r.stdout.trim().split('\n').pop()); } catch {}
     return { status: r.status, out, stderr: r.stderr };
   };
   const args = name => fs.existsSync(path.join(base, `${name}.args`)) ? fs.readFileSync(path.join(base, `${name}.args`), 'utf8') : '';
-  return { run, dir, args };
+  return { run, dir, args, base, git };
 }
 
 const CODEX_OK = `out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done; cat > /dev/null
@@ -50,7 +51,7 @@ test('implement: Codex 를 사용자 설정 없이 부르고, 두 번째부터�
   assert.equal(fs.readFileSync(first.out.result_file, 'utf8').trim(), '결과');
   assert.match(args('codex'), /^exec -s workspace-write --ignore-user-config --json -m gpt-6.2-sol/);
   run(['implement', '--dir', dir, '--issue', 'AGSAAS-1', '--model', 'gpt-6.1-sol']);
-  assert.match(args('codex').split('\n')[1], /^exec resume --ignore-user-config --json -m gpt-6.1-sol -o .+ t-111 -$/);
+  assert.match(args('codex').split('\n')[1], /^exec resume --ignore-user-config --json -m gpt-6.1-sol -c sandbox_mode="workspace-write" -o .+ t-111 -$/);
   run(['implement', '--dir', dir, '--issue', 'AGSAAS-1', '--new', '--model', 'gpt-6-luna', '--effort', 'low']);
   assert.match(args('codex').split('\n')[2], /^exec -s workspace-write --ignore-user-config --json -m gpt-6-luna -c model_reasoning_effort="low"/);
 });
@@ -96,4 +97,53 @@ test('새 대화에는 작업 원칙을 붙이고, 이어 가는 대화에는 �
   assert.equal(fs.readFileSync(path.join(second.out.log_dir, 'brief.md'), 'utf8').trim(), '지적을 반영하라');
   const v = run(['verify', '--dir', dir, '--issue', 'AGSAAS-4'], '검증하라');
   assert.match(fs.readFileSync(path.join(v.out.log_dir, 'brief.md'), 'utf8'), /# 코드 검증[\s\S]*파일을 고치지 않는다/);
+});
+
+test('대화는 작업 경로마다 따로 이어 간다 — 다른 경로면 새 대화', t => {
+  const { run, dir, base, args } = setup(t, { codex: CODEX_OK });
+  const other = path.join(base, 'work2'); fs.mkdirSync(other);
+  run(['implement', '--dir', dir, '--issue', 'AGSAAS-6']);
+  run(['implement', '--dir', other, '--issue', 'AGSAAS-6']);
+  assert.match(args('codex').split('\n')[1], /^exec -s workspace-write /);
+  run(['implement', '--dir', dir, '--issue', 'AGSAAS-6']);
+  assert.match(args('codex').split('\n')[2], /^exec resume /);
+});
+
+test('implement: 쓰기가 거부됐으면 정상 종료·답이 있어도 blocked(1)', t => {
+  const rejected = setup(t, { codex: CODEX_OK.replace('echo 결과', "echo 'ERROR codex_core::tools::router: error=patch rejected: writing is blocked by read-only sandbox' >&2; echo 읽기 전용이라 못 했다") });
+  const r = rejected.run(['implement', '--dir', rejected.dir, '--issue', 'AGSAAS-7']);
+  assert.equal(r.status, 1); assert.equal(r.out.status, 'blocked');
+  const failedItem = setup(t, { codex: CODEX_OK.replace('echo 결과', `echo '{"type":"item.completed","item":{"type":"file_change","status":"failed"}}'; echo 결과`) });
+  assert.equal(failedItem.run(['implement', '--dir', failedItem.dir, '--issue', 'AGSAAS-7']).out.status, 'blocked');
+});
+
+test('implement: git 저장소면 변경 파일 수를 낸다, 아니면 null', t => {
+  const plain = setup(t, { codex: CODEX_OK });
+  assert.equal(plain.run(['implement', '--dir', plain.dir, '--issue', 'AGSAAS-8']).out.changed_files, null);
+  const repo = setup(t, { codex: CODEX_OK.replace('echo 결과', 'echo new > a.txt; echo 결과') });
+  repo.git('init', '-q');
+  const r = repo.run(['implement', '--dir', repo.dir, '--issue', 'AGSAAS-8']);
+  assert.equal(r.status, 0, r.stderr); assert.equal(r.out.changed_files, 1);
+});
+
+test('verify: 빈 답·명령 거부는 완료가 아니다', t => {
+  const empty = setup(t, { agy: `echo '{"conversation_id":"c-1","status":"SUCCESS","response":"\\n  ","usage":null}'` });
+  assert.equal(empty.run(['verify', '--dir', empty.dir, '--issue', 'AGSAAS-9']).status, 1);
+  const denied = setup(t, { agy: `echo '{"conversation_id":"c-1","status":"SUCCESS","response":"확인 못 함","denied_actions":[{"action":"command","display_name":"Bash"}]}'` });
+  const d = denied.run(['verify', '--dir', denied.dir, '--issue', 'AGSAAS-9']);
+  assert.equal(d.status, 1); assert.equal(d.out.status, 'blocked');
+});
+
+test('verify: 변경 내용(status·diff·새 파일)을 매번 브리프에 붙이고, 셸 금지를 알린다', t => {
+  const { run, dir, git } = setup(t, { agy: AGY_OK });
+  git('init', '-q'); fs.writeFileSync(path.join(dir, 'a.js'), 'old\n');
+  git('add', '.'); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init');
+  fs.writeFileSync(path.join(dir, 'a.js'), 'new\n'); fs.writeFileSync(path.join(dir, 'b.js'), 'brand new\n');
+  const first = run(['verify', '--dir', dir, '--issue', 'AGSAAS-10'], '검증하라');
+  const sent = fs.readFileSync(path.join(first.out.log_dir, 'brief.md'), 'utf8');
+  assert.match(sent, /셸 명령\(git·빌드·테스트 포함\)을 쓰지 않는다/);
+  assert.match(sent, /## 변경 내용\(래퍼 첨부/); assert.match(sent, /-old\n\+new/); assert.match(sent, /### 새 파일 b\.js\n```\nbrand new/);
+  const second = run(['verify', '--dir', dir, '--issue', 'AGSAAS-10'], '다시 검증하라');
+  const sent2 = fs.readFileSync(path.join(second.out.log_dir, 'brief.md'), 'utf8');
+  assert.doesNotMatch(sent2, /# 코드 검증/); assert.match(sent2, /^다시 검증하라[\s\S]*-old\n\+new/);
 });
