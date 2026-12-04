@@ -1,0 +1,11 @@
+{
+  "name": "heon-dev",
+  "owner": { "name": "HEON-DEV" },
+  "plugins": [
+    {
+      "name": "team-workflow",
+      "source": "./team-workflow",
+      "description": "메인 세션 업무 방식과 작업 절차"
+    }
+  ]
+}
