@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run-worker — 메인 세션이 다른 회사 작업자(Codex·agy)를 headless 로 부르는 래퍼.
 #
-#   run-worker <역할> --dir <작업 경로> --issue <이슈 키> [--model <모델>] [--effort <강도>] [--new] < 브리프
+#   bash <orchestrate skill 폴더>/run-worker <역할> --dir <작업 경로> --issue <이슈 키> [--model <모델>] [--effort <강도>] [--new] < 브리프
 #
 #   역할      implement  구현 — Codex(codex exec), 작업 경로 안에서만 쓰기
 #             verify     검증 — agy(agy -p), 읽기만(plan 모드)
@@ -26,6 +26,7 @@ set -u
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 ROLE=${1:-}; [ -n "$ROLE" ] && shift || usage
+case "$ROLE" in -h|--help) usage ;; esac
 DIR=""; ISSUE=""; MODEL=""; EFFORT=""; NEW=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -61,7 +62,7 @@ case "$PREV" in *[!A-Za-z0-9-]*) PREV="" ;; esac
 #   implement: skills/implement/SKILL.md   verify: agents/verify.md   (머리말 frontmatter 는 뗀다)
 # 이어 가는 대화에는 이미 들어 있으므로 다시 붙이지 않는다.
 if [ -z "$PREV" ]; then
-    ROOT=$(cd "$(dirname "$0")/.." && pwd)
+    ROOT=$(cd "$(dirname "$0")/../.." && pwd)  # plugin 루트 (이 파일은 skills/orchestrate/ 에 있다)
     if [ "$ROLE" = implement ]; then
         GUIDE="$ROOT/skills/implement/SKILL.md"
         RULES="- 프로젝트 값(스택·경로·명령)은 작업 경로의 \`CLAUDE.md\`와 \`.claude/rules/\`를 읽는다.

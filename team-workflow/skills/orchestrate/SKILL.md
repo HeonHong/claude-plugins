@@ -5,7 +5,7 @@ description: 코드를 고치는 작업(버그 수정·기능·개선·리팩터
 
 # 코드 작업 절차
 
-메인은 위임하고 판단한다. 계획은 Claude 기본 `Plan` 에이전트, 구현은 Codex, 1차 검증은 agy, 2차 검증은 Claude `verify` 에이전트가 한다. Codex·agy는 plugin의 `bin/run-worker`로 부른다(PATH에 있으면 `run-worker`).
+메인은 위임하고 판단한다. 계획은 Claude 기본 `Plan` 에이전트, 구현은 Codex, 1차 검증은 agy, 2차 검증은 Claude `verify` 에이전트가 한다. Codex·agy는 이 skill 폴더의 `run-worker`로 부른다. 이 skill을 불렀을 때 보이는 "Base directory for this skill" 경로를 붙여 `bash <그 경로>/run-worker …`로 실행한다(PATH에 없고, 원격으로 복사될 때 실행 권한이 빠지므로 항상 `bash`로 부른다).
 
 ```
 계획(Plan) → 이슈 정리 → 구현(run-worker implement, 영역별) → 검증(agy → Claude verify) → 커밋 → (사용자) push·merge → dev 배포 확인 → 화면 검증 → 완료
@@ -14,7 +14,7 @@ description: 코드를 고치는 작업(버그 수정·기능·개선·리팩터
 ## run-worker
 
 ```
-run-worker implement|verify --dir <작업 경로> --issue <키> [--model M] [--effort E] [--new] < 브리프
+bash <skill 폴더>/run-worker implement|verify --dir <작업 경로> --issue <키> [--model M] [--effort E] [--new] < 브리프
 ```
 - 표준 입력의 브리프만 쓴다. 작업 원칙은 래퍼가 붙인다(구현: `implement` skill, 검증: `verify` 에이전트 지시문). 브리프에는 이번 작업의 내용만 넣는다.
 - 같은 이슈·역할은 이전 대화를 이어 간다. 계획이 바뀌어 처음부터 다시 맡길 때만 `--new`.

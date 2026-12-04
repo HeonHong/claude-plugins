@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const BIN = path.resolve(__dirname, '..', 'bin', 'run-worker');
+const BIN = path.resolve(__dirname, '..', 'skills', 'orchestrate', 'run-worker');
 
 function setup(t, fakes) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'run-worker '));
@@ -18,7 +18,7 @@ function setup(t, fakes) {
     fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n{ echo "$@" | tr '\\n' ' ' | sed 's/ $//'; echo; } >> "${base}/${name}.args"\n${body}\n`, { mode: 0o755 });
   }
   const run = (args, brief = '할 일') => {
-    const r = spawnSync(BIN, args, { input: brief, encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } });
+    const r = spawnSync('bash', [BIN, ...args], { input: brief, encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } });
     let out = null; try { out = JSON.parse(r.stdout.trim().split('\n').pop()); } catch {}
     return { status: r.status, out, stderr: r.stderr };
   };
@@ -33,6 +33,7 @@ const AGY_OK = `echo '{"conversation_id":"c-222","status":"SUCCESS","response":"
 test('사용법 오류는 작업자를 부르지 않고 2로 끝난다', t => {
   const { run, dir, args } = setup(t, { codex: CODEX_OK });
   assert.equal(run(['deploy', '--dir', dir, '--issue', 'AGSAAS-1']).status, 2);
+  const help = run(['--help']); assert.equal(help.status, 2); assert.match(help.stderr, /--dir <작업 경로>/);
   assert.equal(run(['implement', '--dir', '/없는/경로', '--issue', 'AGSAAS-1']).status, 2);
   assert.equal(run(['implement', '--dir', dir, '--issue', 'x; rm -rf /']).status, 2);
   assert.equal(run(['implement', '--dir', dir, '--issue', 'AGSAAS-1', '--model', 'gpt-6.2-astra']).status, 2);
