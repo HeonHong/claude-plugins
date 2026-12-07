@@ -94,7 +94,7 @@ bash <skill 폴더>/run-worker implement|verify --dir <작업 경로> --issue <�
 
 사용자가 merge했다고 알려 오면:
 1. 프로젝트 규칙에 적힌 방법으로 dev 배포에 이번 merge가 반영됐는지 확인한다. 아직이면 기다렸다가 다시 본다.
-2. 계획의 「화면 시나리오」가 있으면 `verify-e2e`에 dev URL·merge 커밋·시나리오를 넘긴다(`screen-e2e-verify` skill). 로컬 서버로 대신 확인하지 않는다.
+2. 계획의 「화면 시나리오」가 있으면 `verify-e2e`에 dev URL·merge 커밋·시나리오를 넘긴다(`screen-e2e-verify` skill). 브리프에 그 skill의 「브라우저 조작」 규칙(JavaScript 실행 도구 금지)을 그대로 넣는다. 로컬 서버로 대신 확인하지 않는다.
 3. 🟢면 완료 코멘트를 남기고 완료 처리. 🔴면 3번부터 다시. 접속이 막혔으면 "dev 화면 미검증(사유)"으로 남기고 알린다.
 
 ## 7. 계획으로 돌아가는 경우
