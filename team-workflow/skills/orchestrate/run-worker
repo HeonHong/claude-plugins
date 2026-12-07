@@ -99,7 +99,7 @@ if [ -z "$PREV" ]; then
 - 프로젝트 값은 작업 경로의 \`CLAUDE.md\`와 \`.claude/rules/\`를 기준으로 본다."
     fi
     [ -f "$GUIDE" ] || { echo "run-worker: 작업 원칙 파일이 없다: $GUIDE" >&2; exit 2; }
-    BODY=$(awk '{sub(/\r$/,"")} NR==1 && /^---$/ {f=1; next} f && /^---$/ {f=0; next} !f' "$GUIDE")
+    BODY=$(awk '{sub(/\r+$/,"")} NR==1 && /^---$/ {f=1; next} f && /^---$/ {f=0; next} !f' "$GUIDE")
     # 작업자 전용 규칙을 원칙 문서보다 앞에 두고, 문서보다 우선한다고 적는다(문서는 Claude 에이전트 기준이라 셸을 쓰라는 곳이 있다).
     BRIEF="## 이 작업자에게만 (아래 문서보다 우선)
 

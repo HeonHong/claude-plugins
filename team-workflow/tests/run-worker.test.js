@@ -248,7 +248,7 @@ test('CRLF 로 복사된 사본도 LF 로 바꿔 그대로 돈다', t => {
   const { dir, base } = setup(t, { codex: CODEX_OK });
   const root = path.join(base, 'plugin');
   for (const rel of ['skills/orchestrate/run-worker', 'skills/implement/SKILL.md', 'agents/verify.md']) {
-    const src = fs.readFileSync(path.resolve(__dirname, '..', rel), 'utf8');
+    const src = fs.readFileSync(path.resolve(__dirname, '..', rel), 'utf8').replace(/\r/g, '');
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), src.replace(/\n/g, '\r\n'));
   }
