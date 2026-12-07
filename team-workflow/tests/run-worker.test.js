@@ -202,3 +202,35 @@ test('verify: 변경 내용(status·diff·새 파일)을 매번 브리프에 붙
   const sent2 = fs.readFileSync(path.join(second.out.log_dir, 'brief.md'), 'utf8');
   assert.doesNotMatch(sent2, /# 코드 검증/); assert.match(sent2, /^다시 검증하라[\s\S]*-old\n\+new/);
 });
+
+test('verify: 바뀐 이름과 바뀐 파일을 가져오는 곳(이름을 바꾼 import 포함)을 호출부 후보로 붙인다', t => {
+  const { run, dir, git } = setup(t, { agy: AGY_OK });
+  git('init', '-q'); fs.mkdirSync(path.join(dir, 'src'));
+  fs.writeFileSync(path.join(dir, 'src/price.mjs'), 'export function sum(xs) { return xs.reduce((a, b) => a + b, 0); }\n');
+  fs.writeFileSync(path.join(dir, 'src/cart.mjs'), "import { sum as addAll } from './price.mjs';\nexport const total = items => addAll(items.map(i => i.price));\n");
+  fs.writeFileSync(path.join(dir, 'src/report.mjs'), "import { sum } from './price.mjs';\nexport const line = xs => `합계 ${sum(xs)}`;\n");
+  fs.writeFileSync(path.join(dir, 'src/other.mjs'), 'export const pricey = 1;\n');
+  git('add', '.'); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init');
+  fs.writeFileSync(path.join(dir, 'src/price.mjs'), 'export function sum(xs) { if (!Array.isArray(xs)) throw new TypeError("배열이어야 한다"); return xs.reduce((a, b) => a + b, 0); }\n');
+  const r = run(['verify', '--dir', dir], '검증하라');
+  const sent = fs.readFileSync(path.join(r.out.log_dir, 'brief.md'), 'utf8');
+  const sec = sent.split('## 호출부 후보(래퍼 첨부)')[1];
+  assert.ok(sec, '호출부 후보 절이 있다');
+  assert.match(sec, /### git grep -n -w sum\n```\n[\s\S]*src\/report\.mjs:2:/);
+  assert.match(sec, /### price\.mjs 를 가져오는 곳\n```\n[\s\S]*src\/cart\.mjs:1:import \{ sum as addAll \}/);
+  assert.match(sec, /src\/report\.mjs:1:/);
+  assert.doesNotMatch(sec, /other\.mjs/);
+  assert.match(sent, /회귀 단계의 호출부는 「호출부 후보\(래퍼 첨부\)」에서 시작/);
+});
+
+test('verify: 함수 본문만 바뀌어도 둘러싼 함수 이름으로 호출부를 찾는다', t => {
+  const { run, dir, git } = setup(t, { agy: AGY_OK });
+  git('init', '-q');
+  fs.writeFileSync(path.join(dir, 'price.mjs'), 'export function sum(xs) {\n  let t = 0;\n  for (const x of xs) t += x;\n  return t;\n}\n');
+  fs.writeFileSync(path.join(dir, 'cart.mjs'), "import { sum } from './price.mjs';\nexport const total = xs => sum(xs);\n");
+  git('add', '.'); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init');
+  fs.writeFileSync(path.join(dir, 'price.mjs'), 'export function sum(xs) {\n  let t = 0;\n  for (const x of xs) t += x;\n  return Math.round(t);\n}\n');
+  const r = run(['verify', '--dir', dir], '검증하라');
+  const sent = fs.readFileSync(path.join(r.out.log_dir, 'brief.md'), 'utf8');
+  assert.match(sent, /### git grep -n -w sum\n```\n[\s\S]*cart\.mjs:2:/);
+});

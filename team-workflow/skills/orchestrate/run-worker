@@ -81,7 +81,7 @@ if [ -z "$PREV" ]; then
     else
         GUIDE="$ROOT/agents/verify.md"
         RULES="- 파일을 고치지 않는다. 읽고 보고만 한다.
-- 셸 명령(git·빌드·테스트 포함)을 쓰지 않는다. 이 환경에서는 거부된다. 변경 내용은 아래 「변경 내용(래퍼 첨부)」의 git status·diff 를 보고, 더 필요한 것은 파일을 읽어서 본다.
+- 셸 명령(git·빌드·테스트 포함)을 쓰지 않는다. 이 환경에서는 거부된다. 변경 내용은 아래 「변경 내용(래퍼 첨부)」의 git status·diff 를 보고, 더 필요한 것은 파일을 읽어서 본다. 회귀 단계의 호출부는 「호출부 후보(래퍼 첨부)」에서 시작해, 후보 파일을 읽어 확인한다.
 - 테스트를 직접 돌릴 수 없으니 \"테스트 통과\"를 판정 근거로 쓰지 않는다. 테스트 코드가 검증 기준을 담았는지를 읽어서 본다.
 - 프로젝트 값은 작업 경로의 \`CLAUDE.md\`와 \`.claude/rules/\`를 기준으로 본다."
     fi
@@ -181,6 +181,43 @@ changes_md() {
     fi
 }
 
+# 바뀐 이름과 바뀐 파일의 호출부 후보를 마크다운으로 낸다. agy 는 셸이 없어 스스로 찾지 못한다.
+#   이름: diff 의 +/- 줄·구간 머리(@@ … @@ 뒤의 둘러싼 함수)와 새 파일에서 function·class·def·export const·public …( 같은 선언을 뽑아 git grep -n -w
+#   파일: 그 파일을 가져오는 곳 — 경로 문자열('./price.mjs'·"../price") 또는 import·from 줄의 같은 이름
+CALLERS_LIMIT=${RUN_WORKER_CALLERS_LIMIT:-30000}
+callers_md() {
+    in_git || return
+    local files names f n stem esc hits
+    files=$( { git -C "$DIR" -c core.quotePath=false diff HEAD --name-only -- . 2>/dev/null
+               git -C "$DIR" -c core.quotePath=false ls-files --others --exclude-standard -- .; } | sort -u | head -20)
+    [ -n "$files" ] || return
+    names=$( { git -C "$DIR" diff HEAD -U0 -- . 2>/dev/null | grep -E '^([+-]|@@)' | grep -vE '^(\+\+\+|---) ' | sed -E 's/^@@[^@]*@@//'
+               git -C "$DIR" -c core.quotePath=false ls-files --others --exclude-standard -- . | while IFS= read -r f; do
+                   [ -f "$DIR/$f" ] && [ "$(wc -c < "$DIR/$f")" -le 50000 ] && grep -Iq . "$DIR/$f" 2>/dev/null && cat "$DIR/$f"
+               done; } \
+        | grep -oE '(function\*?|class|def|interface|enum)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*|export[[:space:]]+(default[[:space:]]+)?(async[[:space:]]+)?(const|let|var|function)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*|(public|protected|private)[^=;(]*[[:space:]][A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(' \
+        | sed -E 's/[[:space:]]*\($//' | awk '{print $NF}' | grep -E '^[A-Za-z_][A-Za-z0-9_]{2,}$' | sort -u | head -20)
+    {
+        echo "래퍼가 바뀐 이름을 \`git grep -n -w\`로, 바뀐 파일을 가져오는 곳을 import 경로로 찾은 후보다. 이름을 뽑는 규칙이 단순해서 빠지거나 섞인 것이 있을 수 있다. 호출부마다 바뀐 시그니처·반환·예외에 깨지지 않는지 보고, 결과의 「호출부:」 줄에 적는다."
+        for n in $names; do
+            hits=$(git -C "$DIR" grep -n -w -e "$n" -- . 2>/dev/null | head -40)
+            echo; echo "### git grep -n -w $n"; echo '```'; printf '%s\n' "${hits:-(없음)}"; echo '```'
+        done
+        while IFS= read -r f; do
+            stem=${f##*/}; stem=${stem%.*}; [ ${#stem} -ge 3 ] || continue
+            esc=$(printf '%s' "$stem" | sed 's/[][\.*^$+?(){}|]/\\&/g')
+            hits=$(git -C "$DIR" grep -n -E -e "[/'\"]${esc}(\.[A-Za-z]+)?['\"]" \
+                   -e "^[[:space:]]*(import|from)[[:space:]](.*[^A-Za-z0-9_])?${esc}([^A-Za-z0-9_]|\$)" -- . 2>/dev/null | head -40)
+            echo; echo "### ${f##*/} 를 가져오는 곳"; echo '```'; printf '%s\n' "${hits:-(없음)}"; echo '```'
+        done <<< "$files"
+    } > "$LOG_DIR/callers.md"
+    if [ "$(wc -c < "$LOG_DIR/callers.md")" -gt "$CALLERS_LIMIT" ]; then
+        head -c "$CALLERS_LIMIT" "$LOG_DIR/callers.md"; echo; echo '```'; echo "(호출부 후보가 ${CALLERS_LIMIT}바이트를 넘어 여기서 잘랐다.)"
+    else
+        cat "$LOG_DIR/callers.md"
+    fi
+}
+
 if [ "$ROLE" = implement ]; then
     MODEL=${MODEL:-gpt-6.2-sol}
     cd "$DIR" || exit 2
@@ -238,7 +275,11 @@ BRIEF="$BRIEF
 
 ## 변경 내용(래퍼 첨부, $(date '+%F %T') 기준)
 
-$(changes_md)"
+$(changes_md)
+
+## 호출부 후보(래퍼 첨부)
+
+$(callers_md)"
 printf '%s\n' "$BRIEF" > "$LOG_DIR/brief.md"
 ARGS=(-p "$BRIEF" --output-format json --model "$MODEL" --mode plan --print-timeout 900s --log-file "$LOG_DIR/agy.log")
 [ -n "$PREV" ] && ARGS+=(--conversation "$PREV")

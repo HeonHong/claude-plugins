@@ -1,11 +1,15 @@
 // guard-verify-shell 테스트. 명령은 실행하지 않고 hook 의 판정만 본다.
 // 실행: node --test team-workflow/tests/guard-verify-shell.test.js
-const test = require('node:test');
+const baseTest = require('node:test');
+const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const HOOK = path.resolve(__dirname, '..', 'hooks', 'guard-verify-shell.js');
+// 데스크톱 앱이 SSH 원격 호스트로 복사한 플러그인 사본에는 hooks/ 가 빠질 수 있다. 그때는 건너뛴다.
+const SKIP = fs.existsSync(HOOK) ? false : 'hooks/ 가 없는 사본(데스크톱 원격 동기화가 hook 을 빼는 경우)';
+const test = (name, fn) => baseTest(name, { skip: SKIP }, fn);
 
 function decide(command, agentType = 'team-workflow:verify') {
     const input = { session_id: 't', tool_name: 'Bash', tool_input: { command } };

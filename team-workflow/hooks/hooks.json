@@ -1,5 +1,5 @@
 {
-  "description": "team-workflow:verify 에이전트의 Bash 명령을 읽기 전용 git(status·diff·ls-files·grep)으로 제한한다. 다른 에이전트와 메인 세션의 명령은 보지 않는다.",
+  "description": "team-workflow:verify 에이전트의 Bash 명령을 읽기 전용 git(status·diff·ls-files·grep)으로 제한한다. 다른 에이전트와 메인 세션의 명령은 보지 않는다. 데스크톱 앱의 SSH 원격 세션은 플러그인을 복사할 때 hooks/ 를 뺄 수 있다(공식 문서: 안전장치로 의존하지 말 것). 그때는 verify.md 지침이 유일한 제한이므로, 꼭 막아야 하는 프로젝트는 프로젝트 .claude/settings.json 에도 같은 hook 을 둔다.",
   "hooks": {
     "PreToolUse": [
       {
