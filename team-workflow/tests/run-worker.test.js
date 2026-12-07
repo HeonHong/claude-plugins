@@ -155,6 +155,11 @@ test('implement: git 저장소면 변경 파일 수를 낸다, 아니면 null', 
   repo.git('init', '-q');
   const r = repo.run(['implement', '--dir', repo.dir, '--issue', 'AGSAAS-8']);
   assert.equal(r.status, 0, r.stderr); assert.equal(r.out.changed_files, 1);
+  // 실제 사례(0.2.6 재테스트): 브리프가 잘려 작업자가 아무것도 고치지 않고 정상 종료 → done 이 아니라 no_change(1)
+  const idle = setup(t, { codex: CODEX_OK.replace('echo 결과', 'echo 계획 본문이 없어 멈췄다') });
+  idle.git('init', '-q');
+  const n = idle.run(['implement', '--dir', idle.dir, '--issue', 'AGSAAS-8']);
+  assert.equal(n.status, 1); assert.equal(n.out.status, 'no_change'); assert.equal(n.out.changed_files, 0);
 });
 
 test('verify: 빈 답·명령 거부는 완료가 아니다', t => {

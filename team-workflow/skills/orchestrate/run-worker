@@ -21,9 +21,9 @@
 #   - 원본 출력은 ~/.claude-worker-runs/ 에 남긴다(나중에 작업자별 성능 기록용).
 #
 # 표준 출력: 한 줄 JSON {worker, model, session_id, status, result_file, log_dir, usage, changed_files}
-#   status   done / blocked(쓰기·명령 거부) / failed / timeout / unavailable / login_required / network_blocked
+#   status   done / blocked(쓰기·명령 거부) / no_change(implement 인데 작업 경로에 바뀐 파일이 없음) / failed / timeout / unavailable / login_required / network_blocked
 #   changed_files  implement 뒤 작업 경로의 git 변경 파일 수(git 저장소가 아니면 null)
-# 종료 코드: 0 완료 / 1 작업자가 작업을 끝내지 못함(blocked·failed — 결과 확인 필요) / 2 사용법 오류
+# 종료 코드: 0 완료 / 1 작업자가 작업을 끝내지 못함(blocked·no_change·failed — 결과 확인 필요) / 2 사용법 오류
 #            3 작업자를 지금 쓸 수 없음(사용 한도·시간 초과) → 메인은 Claude 쪽으로 대체한다
 #            4 로그인 필요(인증 만료·로그아웃) → 메인은 멈추고 사용자에게 어느 작업자에 로그인할지 알린다
 #            5 네트워크 차단(프록시 403·연결 실패) → 메인은 멈추고 막힌 호스트를 사용자에게 알린다
@@ -196,6 +196,9 @@ if [ "$ROLE" = implement ]; then
     } > "$LOG_DIR/blocked.txt"
     if [ -s "$LOG_DIR/blocked.txt" ]; then emit codex "$MODEL" "$SID" blocked "${USAGE:-null}"; exit 1; fi
     rm -f "$LOG_DIR/blocked.txt"
+    # 고친 것이 없으면 완료로 치지 않는다. 브리프가 잘려 계획이 빠졌을 때 작업자가 "계획이 없다"며 멈춘 일이 있었다.
+    #   git 저장소가 아니면 셀 수 없으므로(null) 이 검사를 하지 않는다.
+    if [ $rc -eq 0 ] && has_text "$RESULT" && [ "$CHANGED" = 0 ]; then emit codex "$MODEL" "$SID" no_change "${USAGE:-null}"; exit 1; fi
     if [ $rc -eq 0 ] && has_text "$RESULT"; then emit codex "$MODEL" "$SID" done "${USAGE:-null}"; exit 0; fi
     # events.jsonl 에는 작업 내용(코드·로그)이 섞여 오판할 수 있어 오류 이벤트만 본다.
     grep -E '"type":"(error|turn.failed)"' "$LOG_DIR/events.jsonl" > "$LOG_DIR/errors.jsonl" 2>/dev/null
