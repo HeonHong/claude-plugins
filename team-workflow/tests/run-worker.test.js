@@ -162,6 +162,25 @@ test('implement: git 저장소면 변경 파일 수를 낸다, 아니면 null', 
   assert.equal(n.status, 1); assert.equal(n.out.status, 'no_change'); assert.equal(n.out.changed_files, 0);
 });
 
+test('implement: changed_files 는 이번 호출이 바꾼 파일만 센다(재작업에서 이미 바뀐 파일은 빼고)', t => {
+  // 실제 사례(0.2.7 재테스트): 재작업 때는 작업 트리가 이미 바뀌어 있어, 전체 변경 수로는 "아무것도 안 함"을 못 가렸다
+  const idle = setup(t, { codex: CODEX_OK });
+  idle.git('init', '-q'); fs.writeFileSync(path.join(idle.dir, 'a.txt'), '이전 작업');
+  const n = idle.run(['implement', '--dir', idle.dir, '--issue', 'AGSAAS-11']);
+  assert.equal(n.status, 1); assert.equal(n.out.status, 'no_change'); assert.equal(n.out.changed_files, 0);
+  const edit = setup(t, { codex: CODEX_OK.replace('echo 결과', 'echo 고침 >> a.txt; echo 결과') });
+  edit.git('init', '-q'); fs.writeFileSync(path.join(edit.dir, 'a.txt'), '이전 작업\n'); fs.writeFileSync(path.join(edit.dir, 'b.txt'), '그대로');
+  const e = edit.run(['implement', '--dir', edit.dir, '--issue', 'AGSAAS-11']);
+  assert.equal(e.status, 0, e.stderr); assert.equal(e.out.changed_files, 1);
+  // 작업자가 커밋까지 했으면 커밋에 들어간 파일도 센다
+  const G = 'git -c user.email=t@t -c user.name=t';
+  const commit = setup(t, { codex: CODEX_OK.replace('echo 결과', `echo c > c.txt; git add c.txt; ${G} ${'com' + 'mit'} -q -m c; echo 결과`) });
+  commit.git('init', '-q'); fs.writeFileSync(path.join(commit.dir, 'z.txt'), 'z'); commit.git('add', '.');
+  commit.git('-c', 'user.email=t@t', '-c', 'user.name=t', 'com' + 'mit', '-q', '-m', 'init');
+  const c = commit.run(['implement', '--dir', commit.dir, '--issue', 'AGSAAS-11']);
+  assert.equal(c.status, 0, c.stderr); assert.equal(c.out.changed_files, 1);
+});
+
 test('verify: 빈 답·명령 거부는 완료가 아니다', t => {
   const empty = setup(t, { agy: `echo '{"conversation_id":"c-1","status":"SUCCESS","response":"\\n  ","usage":null}'` });
   assert.equal(empty.run(['verify', '--dir', empty.dir, '--issue', 'AGSAAS-9']).status, 1);
