@@ -97,6 +97,15 @@ test('새 대화에는 작업 원칙을 붙이고, 이어 가는 대화에는 �
   assert.equal(fs.readFileSync(path.join(second.out.log_dir, 'brief.md'), 'utf8').trim(), '지적을 반영하라');
   const v = run(['verify', '--dir', dir, '--issue', 'AGSAAS-4'], '검증하라');
   assert.match(fs.readFileSync(path.join(v.out.log_dir, 'brief.md'), 'utf8'), /# 코드 검증[\s\S]*파일을 고치지 않는다/);
+  // 실행한 명령은 cmd.txt 에 남는다. 새 대화인지 이어 간 대화인지 보이고, 브리프 본문은 들어가지 않는다.
+  const cmd = d => fs.readFileSync(path.join(d.out.log_dir, 'cmd.txt'), 'utf8');
+  assert.match(cmd(first), /^mode: new\ncmd: codex exec -s workspace-write/);
+  assert.match(cmd(second), /^mode: resume\ncmd: codex exec resume .*sandbox_mode/);
+  assert.ok(cmd(second).includes(second.out.session_id));
+  assert.match(cmd(v), /^mode: new\ncmd: agy -p \\<brief.md\\>/);
+  assert.doesNotMatch(cmd(v), /검증하라/);
+  const v2 = run(['verify', '--dir', dir, '--issue', 'AGSAAS-4'], '다시 검증하라');
+  assert.match(cmd(v2), /^mode: resume\ncmd: agy .*--conversation/);
 });
 
 test('대화는 작업 경로마다 따로 이어 간다 — 다른 경로면 새 대화', t => {

@@ -60,6 +60,8 @@ DKEY=$(printf '%s' "$DIR" | sha1sum | cut -c1-12)   # 작업 경로마다 대화
 STATE="$STATE_DIR/$ISSUE-$ROLE-$DKEY.session"
 LOG_DIR="$HOME/.claude-worker-runs/$ISSUE/$(date +%Y%m%dT%H%M%S)-$$-$ROLE"; mkdir -p "$LOG_DIR"
 RESULT="$LOG_DIR/result.md"
+# 실행한 명령을 남긴다(새 대화인지 이어 간 대화인지 나중에 확인하려고). 브리프 본문은 brief.md 에 따로 있다.
+cmdlog() { { printf 'mode: %s\n' "$1"; shift; printf 'cmd:'; printf ' %q' "$@"; printf '\n'; } > "$LOG_DIR/cmd.txt"; }
 PREV=""; [ "$NEW" = 0 ] && [ -f "$STATE" ] && PREV=$(cat "$STATE")
 case "$PREV" in *[!A-Za-z0-9-]*) PREV="" ;; esac
 
@@ -161,10 +163,12 @@ if [ "$ROLE" = implement ]; then
     EOPT=(); [ -n "$EFFORT" ] && EOPT=(-c "model_reasoning_effort=\"$EFFORT\"")
     if [ -n "$PREV" ]; then
         # resume 에는 -s·-C 가 없다. 쓰기 범위는 설정값으로 똑같이 걸고, 작업 경로는 위의 cd 로 맞춘다.
+        cmdlog resume codex exec resume --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" -c 'sandbox_mode="workspace-write"' -o "$RESULT" "$PREV" - "< brief.md"
         printf '%s' "$BRIEF" | timeout --kill-after=30 1800 codex exec resume --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" \
             -c 'sandbox_mode="workspace-write"' \
             -o "$RESULT" "$PREV" - > "$LOG_DIR/events.jsonl" 2> "$LOG_DIR/stderr.log"
     else
+        cmdlog new codex exec -s workspace-write --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" -C "$DIR" -o "$RESULT" - "< brief.md"
         printf '%s' "$BRIEF" | timeout --kill-after=30 1800 codex exec -s workspace-write --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" \
             -C "$DIR" -o "$RESULT" - > "$LOG_DIR/events.jsonl" 2> "$LOG_DIR/stderr.log"
     fi
@@ -198,6 +202,8 @@ $(changes_md)"
 printf '%s\n' "$BRIEF" > "$LOG_DIR/brief.md"
 ARGS=(-p "$BRIEF" --output-format json --model "$MODEL" --mode plan --print-timeout 900s --log-file "$LOG_DIR/agy.log")
 [ -n "$PREV" ] && ARGS+=(--conversation "$PREV")
+LARGS=("${ARGS[@]}"); LARGS[1]="<brief.md>"
+if [ -n "$PREV" ]; then cmdlog resume agy "${LARGS[@]}"; else cmdlog new agy "${LARGS[@]}"; fi
 timeout --kill-after=30 960 agy "${ARGS[@]}" < /dev/null > "$LOG_DIR/output.json" 2> "$LOG_DIR/stderr.log"
 rc=$?
 OUT=$(grep -m1 '^{' "$LOG_DIR/output.json" 2>/dev/null)
