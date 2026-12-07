@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # run-worker — 메인 세션이 다른 회사 작업자(Codex·agy)를 headless 로 부르는 래퍼.
 #
-#   bash <orchestrate skill 폴더>/run-worker <역할> --dir <작업 경로> --issue <이슈 키> [--model <모델>] [--effort <강도>] [--new] < 브리프
+#   bash <orchestrate skill 폴더>/run-worker <역할> --dir <작업 경로> [--issue <이슈 키>] [--model <모델>] [--effort <강도>] [--new] < 브리프
 #
 #   역할      implement  구현 — Codex(codex exec), 작업 경로 안에서만 쓰기
 #             verify     검증 — agy(agy -p), 읽기만(plan 모드)
 #   --model   작업자 모델. 없으면 역할 기본값(implement: gpt-6.2-sol, verify: gemini-4-hydrogen-medium)
 #   --effort  Codex 추론 강도 low|medium|high|xhigh. 없으면 모델 기본값. agy 는 모델 이름에 강도가 들어 있다
+#   --issue   로그·대화 묶음 이름. 이슈 트래커를 안 쓰면 빼고 부른다(no-issue). 키를 지어내지 않는다
 #   --new     이 이슈·역할·작업 경로의 이전 대화를 이어 가지 않고 새로 시작
 #   브리프    표준 입력으로 넘긴다. 이번 작업의 내용만 적는다. 작업 원칙은 새 대화일 때 래퍼가 앞에 붙인다.
 #
@@ -15,7 +16,8 @@
 #   - Astra 계열 모델은 쓰지 않는다.
 #   - 같은 이슈·역할·작업 경로는 이전 대화를 이어 간다(캐시·맥락 재사용). 경로가 다르면 새 대화다.
 #     이어 갈 때도 쓰기 범위(workspace-write)는 똑같이 건다. 세션 기록을 남기지 않는 옵션은 쓰지 않는다.
-#   - 작업자가 "끝냈다"고 해도 쓰기 거부·명령 거부가 있었으면 완료로 치지 않는다(blocked, 종료 코드 1).
+#   - 작업자가 "끝냈다"고 해도 쓰기 거부·명령 거부가 있었으면 완료로 치지 않는다(blocked, 종료 코드 1, 이유는 log_dir/blocked.txt).
+#     Codex 쓰기 범위는 작업 경로와 /tmp 다(Codex workspace-write 기본값). /tmp 쓰기는 막히지 않는다.
 #   - 원본 출력은 ~/.claude-worker-runs/ 에 남긴다(나중에 작업자별 성능 기록용).
 #
 # 표준 출력: 한 줄 JSON {worker, model, session_id, status, result_file, log_dir, usage, changed_files}
@@ -27,7 +29,7 @@
 #            5 네트워크 차단(프록시 403·연결 실패) → 메인은 멈추고 막힌 호스트를 사용자에게 알린다
 set -u
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 ROLE=${1:-}; [ -n "$ROLE" ] && shift || usage
 case "$ROLE" in -h|--help) usage ;; esac
@@ -45,7 +47,7 @@ while [ $# -gt 0 ]; do
 done
 case "$ROLE" in implement|verify) ;; *) echo "run-worker: 역할은 implement 또는 verify" >&2; exit 2 ;; esac
 [ -n "$DIR" ] && [ -d "$DIR" ] || { echo "run-worker: --dir 은 있는 디렉터리여야 한다" >&2; exit 2; }
-case "$ISSUE" in [A-Z]*-[0-9]*) ;; *) echo "run-worker: --issue 는 이슈 키(예: AGSAAS-123)" >&2; exit 2 ;; esac
+case "$ISSUE" in "") ISSUE="no-issue" ;; [A-Z]*-[0-9]*) ;; *) echo "run-worker: --issue 는 이슈 키(예: AGSAAS-123). 트래커를 안 쓰면 빼고 부른다" >&2; exit 2 ;; esac
 case "$ISSUE" in *[!A-Za-z0-9-]*) echo "run-worker: 이슈 키 형식이 이상하다" >&2; exit 2 ;; esac
 case "$MODEL" in *astra*|*Astra*) echo "run-worker: Astra 모델은 쓰지 않는다" >&2; exit 2 ;; esac
 case "$EFFORT" in ""|low|medium|high|xhigh) ;; *) echo "run-worker: --effort 는 low|medium|high|xhigh" >&2; exit 2 ;; esac
@@ -161,6 +163,10 @@ if [ "$ROLE" = implement ]; then
     MODEL=${MODEL:-gpt-6.2-sol}
     cd "$DIR" || exit 2
     EOPT=(); [ -n "$EFFORT" ] && EOPT=(-c "model_reasoning_effort=\"$EFFORT\"")
+    # Codex 세션 기록(rollout)에 실제 도구 출력이 남는다. 이어 가는 대화면 이번 호출 전 줄 수를 적어 두고 그 뒤만 본다.
+    CX_SESS="${CODEX_HOME:-$HOME/.codex}/sessions"
+    rollout() { [ -n "$1" ] && find "$CX_SESS" -name "rollout-*-$1.jsonl" 2>/dev/null | head -1; }
+    ROLL_SKIP=0; RF=$(rollout "$PREV"); [ -n "$RF" ] && ROLL_SKIP=$(wc -l < "$RF")
     if [ -n "$PREV" ]; then
         # resume 에는 -s·-C 가 없다. 쓰기 범위는 설정값으로 똑같이 걸고, 작업 경로는 위의 cd 로 맞춘다.
         cmdlog resume codex exec resume --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" -c 'sandbox_mode="workspace-write"' -o "$RESULT" "$PREV" - "< brief.md"
@@ -178,10 +184,18 @@ if [ "$ROLE" = implement ]; then
     USAGE=$(grep -o '"usage":{[^}]*}' "$LOG_DIR/events.jsonl" | tail -1 | sed 's/^"usage"://')
     in_git && CHANGED=$(git -C "$DIR" status --porcelain -- . | wc -l)
     # 쓰기 거부: Codex 는 거부돼도 "못 했다"는 답을 남기고 정상 종료한다. 그래서 종료 코드만 보면 완료로 오판한다.
-    if grep -qiE 'patch rejected|blocked by read-only sandbox|rejected by user approval' "$LOG_DIR/stderr.log" 2>/dev/null \
-       || grep -qE '"type":"file_change".*"status":"failed"' "$LOG_DIR/events.jsonl" 2>/dev/null; then
-        emit codex "$MODEL" "$SID" blocked "${USAGE:-null}"; exit 1
-    fi
+    #   셸 명령이 작업 경로 밖에 쓰려다 막히면 "Read-only file system" 만 남는다(파일 수정 거부와 모양이 다르다).
+    #   무엇이 막혔는지 blocked.txt 에 남긴다(메인이 경로 문제인지, 빌드 캐시처럼 작업 밖 쓰기인지 가른다).
+    #   모델의 답은 믿지 않는다(실행하지 않고 오류를 지어내기도 했다). 이벤트와 세션 기록의 실제 도구 출력을 본다.
+    RF=$(rollout "$SID"); : > "$LOG_DIR/tool-outputs.jsonl"
+    [ -n "$RF" ] && tail -n +$((ROLL_SKIP + 1)) "$RF" | grep -E '"type":"(custom_tool_call_output|function_call_output)"' > "$LOG_DIR/tool-outputs.jsonl"
+    { grep -ohiE '[^"]{0,160}(patch rejected|blocked by read-only sandbox|rejected by user approval)[^"]{0,80}' "$LOG_DIR/stderr.log" 2>/dev/null
+      grep -oE '"type":"file_change".*"status":"failed"' "$LOG_DIR/events.jsonl" 2>/dev/null | cut -c1-240
+      grep -ohE '"aggregated_output":"[^"]*Read-only file system' "$LOG_DIR/events.jsonl" 2>/dev/null | grep -oE '[^"\\ ]{1,200}: Read-only file system' | sort -u
+      grep -ohE '[^"\\ ]{1,200}: Read-only file system' "$LOG_DIR/tool-outputs.jsonl" 2>/dev/null | sort -u
+    } > "$LOG_DIR/blocked.txt"
+    if [ -s "$LOG_DIR/blocked.txt" ]; then emit codex "$MODEL" "$SID" blocked "${USAGE:-null}"; exit 1; fi
+    rm -f "$LOG_DIR/blocked.txt"
     if [ $rc -eq 0 ] && has_text "$RESULT"; then emit codex "$MODEL" "$SID" done "${USAGE:-null}"; exit 0; fi
     # events.jsonl 에는 작업 내용(코드·로그)이 섞여 오판할 수 있어 오류 이벤트만 본다.
     grep -E '"type":"(error|turn.failed)"' "$LOG_DIR/events.jsonl" > "$LOG_DIR/errors.jsonl" 2>/dev/null

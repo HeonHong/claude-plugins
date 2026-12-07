@@ -56,6 +56,15 @@ test('implement: Codex 를 사용자 설정 없이 부르고, 두 번째부터�
   assert.match(args('codex').split('\n')[2], /^exec -s workspace-write --ignore-user-config --json -m gpt-6-luna -c model_reasoning_effort="low"/);
 });
 
+test('이슈 키 없이 부르면 no-issue 로 묶고, 같은 작업 경로는 대화를 이어 간다', t => {
+  const { run, dir, args } = setup(t, { codex: CODEX_OK });
+  const first = run(['implement', '--dir', dir]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.out.log_dir, /\/no-issue\//);
+  run(['implement', '--dir', dir]);
+  assert.match(args('codex').split('\n')[1], /^exec resume .+ t-111 -$/);
+});
+
 test('verify: agy 를 plan 모드로 부르고 응답을 결과 파일로 남긴다', t => {
   const { run, dir, args } = setup(t, { agy: AGY_OK });
   const r = run(['verify', '--dir', dir, '--issue', 'AGSAAS-2']);
@@ -124,6 +133,19 @@ test('implement: 쓰기가 거부됐으면 정상 종료·답이 있어도 block
   assert.equal(r.status, 1); assert.equal(r.out.status, 'blocked');
   const failedItem = setup(t, { codex: CODEX_OK.replace('echo 결과', `echo '{"type":"item.completed","item":{"type":"file_change","status":"failed"}}'; echo 결과`) });
   assert.equal(failedItem.run(['implement', '--dir', failedItem.dir, '--issue', 'AGSAAS-7']).out.status, 'blocked');
+  // 실제 Codex(2026-12-07): 셸로 작업 경로 밖에 쓰면 --json 이벤트에는 명령이 안 나오고, 세션 기록(rollout)의 도구 출력에만
+  // "Read-only file system" 이 남은 채 정상 종료한다. 답(agent_message)은 판정에 쓰지 않는다(지어낸 오류일 수 있다).
+  const ROLL = `mkdir -p "$HOME/.codex/sessions/2026/12/07"; echo '{"type":"response_item","payload":{"type":"custom_tool_call_output","output":[{"type":"input_text","text":"/bin/bash: line 1: /home/u/out/x.txt: Read-only file system"}]}}' > "$HOME/.codex/sessions/2026/12/07/rollout-2026-12-07T00-00-00-t-111.jsonl"`;
+  const rofs = setup(t, { codex: CODEX_OK.replace('echo 결과', `${ROLL}; echo 결과`) });
+  const ro = rofs.run(['implement', '--dir', rofs.dir, '--issue', 'AGSAAS-7']);
+  assert.equal(ro.status, 1); assert.equal(ro.out.status, 'blocked');
+  assert.match(fs.readFileSync(path.join(ro.out.log_dir, 'blocked.txt'), 'utf8'), /\/home\/u\/out\/x\.txt: Read-only file system/);
+  const ok = setup(t, { codex: CODEX_OK.replace('echo 결과', `echo '{"type":"item.completed","item":{"type":"agent_message","text":"x.txt: Read-only file system 이라 못 했다(지어낸 답)"}}'; echo 결과`) });
+  const done = ok.run(['implement', '--dir', ok.dir, '--issue', 'AGSAAS-7']);
+  assert.equal(done.status, 0); assert.equal(fs.existsSync(path.join(done.out.log_dir, 'blocked.txt')), false);
+  // 이어 가는 대화: 이전 호출에서 남은 거부 기록은 이번 판정에 쓰지 않는다
+  const again = rofs.run(['implement', '--dir', rofs.dir, '--issue', 'AGSAAS-7']);
+  assert.equal(again.status, 0, again.stderr);
 });
 
 test('implement: git 저장소면 변경 파일 수를 낸다, 아니면 null', t => {
