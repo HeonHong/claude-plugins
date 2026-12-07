@@ -1,5 +1,5 @@
 {
   "name": "team-workflow",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "description": "메인 세션 업무 방식(output style)과 코드 작업·이슈 트래커·디자인·구현·화면 확인 절차(skill)"
 }

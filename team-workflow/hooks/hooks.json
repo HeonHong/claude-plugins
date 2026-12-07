@@ -1,0 +1,17 @@
+{
+  "description": "team-workflow:verify 에이전트의 Bash 명령을 읽기 전용 git(status·diff·ls-files·grep)으로 제한한다. 다른 에이전트와 메인 세션의 명령은 보지 않는다.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-verify-shell.js\" || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
