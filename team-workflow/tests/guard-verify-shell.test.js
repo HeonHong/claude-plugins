@@ -20,6 +20,17 @@ function decide(command, agentType = 'team-workflow:verify') {
 }
 
 const ALLOWED = [
+    "git grep -n 'foo$'",
+    'git grep -n -e a --or -e b',
+    "git grep -n -e '--output'",
+    "git grep -n -e '-O2'",
+    'git grep -n -F -- --output',
+    'git diff --text',
+    'git diff --no-ext-diff --stat',
+    "git diff -- 'src/*.js'",
+    'git grep -n -w -e saveFarm -e updateFarm -- src',
+    'git grep -n -A 3 -e x',
+    'git diff --name-only HEAD~1',
     'git status',
     'git status --short',
     'git -C "/tmp/a b/wt" diff',
@@ -34,6 +45,29 @@ const ALLOWED = [
 ];
 
 const DENIED = [
+    "git diff $'--output=/tmp/x'",
+    'git diff $"--output=/tmp/x"',
+    "git grep $'-Osh' x",
+    'git diff ${U:---output=/tmp/x}',
+    'git diff $IFS--output=/tmp/x',
+    'git diff {--output=/tmp/x,}',
+    'git diff \\\n--output=/tmp/x',
+    'git diff "\\\n--output=/tmp/x"',
+    "git grep -e -- -O'touch /tmp/pwn'",
+    'git grep "--open=touch /tmp/pwn" -e x',
+    'git grep --op=sh -e x',
+    'git grep --open-files=sh -e x',
+    'git diff --outp=/tmp/x',
+    'git diff --textc',
+    'git diff --ext',
+    'git grep -n x -- src/*.js',
+    'git -C',
+    '/usr/bin/git status',
+    'command git status',
+    'env git status',
+    'GIT_PAGER=sh git diff',
+    'git -p diff',
+    'git --git-dir=/x status',
     'npm test',                                  // 실제 사례(2026-12-07): 검증이 테스트를 돌렸다
     'npm test --prefix /tmp/wt',
     'node --test',

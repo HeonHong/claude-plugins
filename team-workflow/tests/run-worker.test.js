@@ -105,7 +105,7 @@ test('새 대화에는 작업 원칙을 붙이고, 이어 가는 대화에는 �
   const second = run(['implement', '--dir', dir, '--issue', 'AGSAAS-4'], '지적을 반영하라');
   assert.equal(fs.readFileSync(path.join(second.out.log_dir, 'brief.md'), 'utf8').trim(), '지적을 반영하라');
   const v = run(['verify', '--dir', dir, '--issue', 'AGSAAS-4'], '검증하라');
-  assert.match(fs.readFileSync(path.join(v.out.log_dir, 'brief.md'), 'utf8'), /# 코드 검증[\s\S]*파일을 고치지 않는다/);
+  assert.match(fs.readFileSync(path.join(v.out.log_dir, 'brief.md'), 'utf8'), /이 작업자에게만[\s\S]*파일을 고치지 않는다[\s\S]*# 코드 검증/);
   // 실행한 명령은 cmd.txt 에 남는다. 새 대화인지 이어 간 대화인지 보이고, 브리프 본문은 들어가지 않는다.
   const cmd = d => fs.readFileSync(path.join(d.out.log_dir, 'cmd.txt'), 'utf8');
   assert.match(cmd(first), /^mode: new\ncmd: codex exec -s workspace-write/);
@@ -196,7 +196,7 @@ test('verify: 변경 내용(status·diff·새 파일)을 매번 브리프에 붙
   fs.writeFileSync(path.join(dir, 'a.js'), 'new\n'); fs.writeFileSync(path.join(dir, 'b.js'), 'brand new\n');
   const first = run(['verify', '--dir', dir, '--issue', 'AGSAAS-10'], '검증하라');
   const sent = fs.readFileSync(path.join(first.out.log_dir, 'brief.md'), 'utf8');
-  assert.match(sent, /셸 명령\(git·빌드·테스트 포함\)을 쓰지 않는다/);
+  assert.match(sent, /^## 이 작업자에게만 \(아래 문서보다 우선\)\n[\s\S]*셸 명령\(git·빌드·테스트 포함\)을 한 번도 부르지 않는다[\s\S]*# 코드 검증/);
   assert.match(sent, /## 변경 내용\(래퍼 첨부/); assert.match(sent, /-old\n\+new/); assert.match(sent, /### 새 파일 b\.js\n```\nbrand new/);
   const second = run(['verify', '--dir', dir, '--issue', 'AGSAAS-10'], '다시 검증하라');
   const sent2 = fs.readFileSync(path.join(second.out.log_dir, 'brief.md'), 'utf8');
@@ -217,10 +217,10 @@ test('verify: 바뀐 이름과 바뀐 파일을 가져오는 곳(이름을 바�
   const sec = sent.split('## 호출부 후보(래퍼 첨부)')[1];
   assert.ok(sec, '호출부 후보 절이 있다');
   assert.match(sec, /### git grep -n -w sum\n```\n[\s\S]*src\/report\.mjs:2:/);
-  assert.match(sec, /### price\.mjs 를 가져오는 곳\n```\n[\s\S]*src\/cart\.mjs:1:import \{ sum as addAll \}/);
+  assert.match(sec, /### src\/price\.mjs 를 가져오는 곳\n```\n[\s\S]*src\/cart\.mjs:1:import \{ sum as addAll \}/);
   assert.match(sec, /src\/report\.mjs:1:/);
   assert.doesNotMatch(sec, /other\.mjs/);
-  assert.match(sent, /회귀 단계의 호출부는 「호출부 후보\(래퍼 첨부\)」에서 시작/);
+  assert.match(sent, /같은 정보는 브리프 끝의 「변경 내용\(래퍼 첨부\)」과 「호출부 후보\(래퍼 첨부\)」에 있고/);
 });
 
 test('verify: 함수 본문만 바뀌어도 둘러싼 함수 이름으로 호출부를 찾는다', t => {
@@ -233,4 +233,139 @@ test('verify: 함수 본문만 바뀌어도 둘러싼 함수 이름으로 호출
   const r = run(['verify', '--dir', dir], '검증하라');
   const sent = fs.readFileSync(path.join(r.out.log_dir, 'brief.md'), 'utf8');
   assert.match(sent, /### git grep -n -w sum\n```\n[\s\S]*cart\.mjs:2:/);
+});
+
+// ---- 0.2.12: 전체 점검(workflow) 지적 반영 ----
+const commitAll = (git, msg = 'init') => { git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'com' + 'mit', '-q', '-m', msg); };
+
+test('값을 받는 옵션이 마지막이면 2로 끝난다(멈추지 않는다)', t => {
+  const { dir, base } = setup(t, { codex: CODEX_OK });
+  const r = spawnSync('bash', [BIN, 'verify', '--dir', dir, '--model'], { input: 'x', encoding: 'utf8', timeout: 5000, env: { ...process.env, HOME: path.join(base, 'home') } });
+  assert.equal(r.status, 2); assert.match(r.stderr, /--model 뒤에 값이 없다/);
+});
+
+test('CRLF 로 복사된 사본도 LF 로 바꿔 그대로 돈다', t => {
+  const { dir, base } = setup(t, { codex: CODEX_OK });
+  const root = path.join(base, 'plugin');
+  for (const rel of ['skills/orchestrate/run-worker', 'skills/implement/SKILL.md', 'agents/verify.md']) {
+    const src = fs.readFileSync(path.resolve(__dirname, '..', rel), 'utf8');
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), src.replace(/\n/g, '\r\n'));
+  }
+  const r = spawnSync('bash', [path.join(root, 'skills/orchestrate/run-worker'), 'implement', '--dir', dir], { input: '할 일', encoding: 'utf8', env: { ...process.env, HOME: path.join(base, 'home'), PATH: `${path.join(base, 'bin')}:${process.env.PATH}` } });
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  const brief = fs.readFileSync(path.join(out.log_dir, 'brief.md'), 'utf8');
+  assert.doesNotMatch(brief, /\r/); assert.doesNotMatch(brief, /^name: implement/m);
+});
+
+test('--area 로 같은 작업 경로의 영역마다 대화를 따로 이어 간다', t => {
+  const codex = `out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done; cat > /dev/null; n=$(cat "$HOME/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$HOME/n"
+echo '{"type":"thread.started","thread_id":"t-'$n'"}'; echo 결과 > "$out"`;
+  const { run, dir, args } = setup(t, { codex });
+  run(['implement', '--dir', dir, '--area', 'backend']);
+  run(['implement', '--dir', dir, '--area', 'web']);
+  run(['implement', '--dir', dir, '--area', 'backend']);
+  const lines = args('codex').split('\n');
+  assert.match(lines[1], /^exec -s workspace-write /);   // web 은 새 대화
+  assert.match(lines[2], /^exec resume .+ t-1 -$/);      // backend 재작업은 backend 대화로
+  assert.equal(setup(t, { codex: CODEX_OK }).run(['implement', '--dir', dir, '--area', 'a b']).status, 2);
+});
+
+test('같은 작업 경로에서 implement 가 돌고 있으면 두 번째는 2로 끝난다', t => {
+  const slow = `cat > /dev/null; sleep 4; out=""; echo '{"type":"thread.started","thread_id":"t-9"}'`;
+  const { dir, base } = setup(t, { codex: slow });
+  const env = { ...process.env, HOME: path.join(base, 'home'), PATH: `${path.join(base, 'bin')}:${process.env.PATH}` };
+  const { spawn } = require('node:child_process');
+  const bf = path.join(base, 'brief.txt'); fs.writeFileSync(bf, '할 일');   // 표준 입력을 파일로(이벤트 루프가 막혀도 바로 읽히게)
+  const p = spawn('bash', [BIN, 'implement', '--dir', dir], { env, stdio: [fs.openSync(bf, 'r'), 'pipe', 'pipe'] });
+  spawnSync('sleep', ['1.5']);
+  const second = spawnSync('bash', [BIN, 'implement', '--dir', dir, '--area', 'web'], { input: '할 일', encoding: 'utf8', env });
+  let err1 = ''; p.stderr.on('data', d => { err1 += d; });
+  return new Promise(res => p.on('exit', code => { assert.equal(second.status, 2, `first=${code} ${err1} second=${second.stderr}`); assert.match(second.stderr, /이미 돌고 있다/); res(); }));
+});
+
+test('공백이 든 파일 이름도 재작업 변경으로 센다', t => {
+  const { run, dir, git } = setup(t, { codex: CODEX_OK.replace('echo 결과', 'echo 더 >> "a b.txt"; echo 결과') });
+  git('init', '-q'); fs.writeFileSync(path.join(dir, 'a b.txt'), '처음\n'); commitAll(git);
+  fs.appendFileSync(path.join(dir, 'a b.txt'), '이전 작업\n');
+  const r = run(['implement', '--dir', dir]);
+  assert.equal(r.status, 0, r.stderr); assert.equal(r.out.changed_files, 1);
+});
+
+test('이어 간 대화가 깨지면 기록을 지우고, 다음 호출은 새 대화다', t => {
+  const codex = `out=""; resume=0; for a in "$@"; do [ "$a" = resume ] && resume=1; done; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done; cat > /dev/null
+if [ $resume = 1 ]; then echo 'thread not found' >&2; exit 1; fi; echo '{"type":"thread.started","thread_id":"t-1"}'; echo 결과 > "$out"`;
+  const { run, dir, args } = setup(t, { codex });
+  assert.equal(run(['implement', '--dir', dir]).status, 0);
+  const broken = run(['implement', '--dir', dir]);
+  assert.equal(broken.status, 1); assert.match(fs.readFileSync(path.join(broken.out.log_dir, 'cmd.txt'), 'utf8'), /resume_failed: yes/);
+  run(['implement', '--dir', dir]);
+  assert.match(args('codex').split('\n')[2], /^exec -s workspace-write /);
+});
+
+test('실패 분류: 타임스탬프·토큰 수 속 숫자에 속지 않고, 시간 초과를 먼저 본다', t => {
+  const ts = setup(t, { codex: `cat > /dev/null; echo '2026-12-07T00:00:03.401215Z ERROR codex_core: boom' >&2; exit 1` });
+  assert.equal(ts.run(['implement', '--dir', ts.dir]).out.status, 'failed');
+  const big = setup(t, { agy: `echo '{"conversation_id":"","status":"ERROR","response":"","error":"prompt is too long: 140321 tokens"}'; exit 1` });
+  assert.equal(big.run(['verify', '--dir', big.dir]).status, 1);
+  const quota = setup(t, { codex: `cat > /dev/null; echo 'usage limit reached, resets_at 1765104012' >&2; exit 1` });
+  assert.equal(quota.run(['implement', '--dir', quota.dir]).status, 3);
+  const slow = setup(t, { codex: `cat > /dev/null; echo 'Unable to tunnel' >&2; exit 124` });
+  const s = slow.run(['implement', '--dir', slow.dir]); assert.equal(s.status, 3); assert.equal(s.out.status, 'timeout');
+  const missing = setup(t, {});
+  const m = spawnSync('bash', [BIN, 'implement', '--dir', missing.dir], { input: 'x', encoding: 'utf8', env: { ...process.env, HOME: path.join(missing.base, 'home'), PATH: `${path.join(missing.base, 'bin')}:/usr/bin:/bin` } });
+  if (!fs.existsSync('/usr/bin/codex') && !fs.existsSync('/bin/codex')) { assert.equal(m.status, 3, m.stderr); }
+});
+
+test('쓰기 거부 판정: 작업 경로·/tmp 아래와 코드 속 글자는 거부로 치지 않는다', t => {
+  const roll = (text) => `mkdir -p "$HOME/.codex/sessions/2026/12/07"; printf '%s\\n' '{"type":"response_item","payload":{"type":"function_call_output","output":"${text}"}}' > "$HOME/.codex/sessions/2026/12/07/rollout-2026-12-07T00-00-00-t-111.jsonl"`;
+  const code = setup(t, { codex: CODEX_OK.replace('echo 결과', roll("grep -oE '[^ ]{1,200}: Read-only file system' x") + '; echo 결과') });
+  assert.equal(code.run(['implement', '--dir', code.dir]).status, 0);
+  const tmp = setup(t, { codex: CODEX_OK.replace('echo 결과', roll('touch: cannot touch /tmp/x/y: Read-only file system') + '; echo 결과') });
+  assert.equal(tmp.run(['implement', '--dir', tmp.dir]).status, 0);
+  const home = setup(t, { codex: CODEX_OK.replace('echo 결과', roll("mkdir: cannot create directory '/home/u/.gradle': Read-only file system") + '; echo 결과') });
+  const h = home.run(['implement', '--dir', home.dir]); assert.equal(h.out.status, 'blocked');
+  assert.match(fs.readFileSync(path.join(h.out.log_dir, 'blocked.txt'), 'utf8'), /^\/home\/u\/\.gradle: Read-only file system$/m);
+});
+
+test('verify: 브리프가 크면 파일로 넘기고, 잠금 파일 diff·한글 이름·하위 폴더를 다룬다', t => {
+  const { run, dir, git, args } = setup(t, { agy: AGY_OK });
+  git('init', '-q'); fs.mkdirSync(path.join(dir, 'web/src'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'web/pnpm-lock.yaml'), 'a: 1\n'); fs.writeFileSync(path.join(dir, 'web/src/화면.js'), 'x\n'); commitAll(git);
+  fs.writeFileSync(path.join(dir, 'web/pnpm-lock.yaml'), 'b: 2\n'.repeat(5000)); fs.writeFileSync(path.join(dir, 'web/src/화면.js'), 'y\n');
+  for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(dir, `web/src/new${i}.js`), `export function f${i}() {}\n// ${'가'.repeat(9000)}\n`);
+  const r = run(['verify', '--dir', path.join(dir, 'web')], '검증하라');
+  assert.equal(r.status, 0, r.stderr);
+  const sent = fs.readFileSync(path.join(r.out.log_dir, 'brief.md'), 'utf8');
+  assert.doesNotMatch(sent, /b: 2/);                       // 잠금 파일 diff 는 빼고
+  assert.match(sent, / M pnpm-lock\.yaml/);                // status 줄에는 남긴다
+  assert.match(sent, /diff --git a\/src\/화면\.js/);         // 작업 경로 기준, 한글 그대로
+  const a = args('agy');
+  if (Buffer.byteLength(sent) > 100000) { assert.match(a, /--add-dir/); assert.doesNotMatch(a, /검증하라/); }
+  else assert.doesNotMatch(a, /--add-dir/);
+});
+
+test('verify: 브리프가 100000바이트를 넘으면 agy 에는 파일 경로만 넘긴다', t => {
+  const { run, dir, args } = setup(t, { agy: AGY_OK });
+  const r = run(['verify', '--dir', dir], '계획 ' + '가'.repeat(40000));
+  assert.equal(r.status, 0, r.stderr);
+  const a = args('agy'); assert.match(a, /--add-dir/); assert.match(a, /brief\.md/); assert.ok(a.length < 2000);
+  assert.match(fs.readFileSync(path.join(r.out.log_dir, 'cmd.txt'), 'utf8'), /--add-dir/);
+});
+
+test('verify: 들여쓴 메서드 본문만 바뀌어도 메서드 이름으로 찾고, if·for 줄은 이름으로 쓰지 않는다', t => {
+  const { run, dir, git } = setup(t, { agy: AGY_OK });
+  git('init', '-q');
+  fs.writeFileSync(path.join(dir, 'Cart.java'), 'public class Cart {\n    public int calcTotal(int a) {\n        int t = 0;\n        for (int i = 0; i < a; i++) {\n            t += i;\n        }\n        return t;\n    }\n}\n');
+  fs.writeFileSync(path.join(dir, 'Use.java'), 'class Use { int x = new Cart().calcTotal(3); }\n');
+  fs.writeFileSync(path.join(dir, 'c.mjs'), 'export class C {\n  total(items) {\n    let t = 0;\n    if (items) {\n      t = 1;\n    }\n    return t;\n  }\n}\n');
+  commitAll(git);
+  fs.writeFileSync(path.join(dir, 'Cart.java'), fs.readFileSync(path.join(dir, 'Cart.java'), 'utf8').replace('t += i;', 't += i * 2;'));
+  fs.writeFileSync(path.join(dir, 'c.mjs'), fs.readFileSync(path.join(dir, 'c.mjs'), 'utf8').replace('t = 1;', 't = 2;'));
+  const r = run(['verify', '--dir', dir], '검증하라');
+  const sec = fs.readFileSync(path.join(r.out.log_dir, 'brief.md'), 'utf8').split('## 호출부 후보(래퍼 첨부)')[1];
+  assert.match(sec, /### git grep -n -w calcTotal\n```\n[\s\S]*Use\.java:1:/);
+  assert.match(sec, /### git grep -n -w total\n/);
+  assert.doesNotMatch(sec, /### git grep -n -w (for|if)\n/);
 });

@@ -1,45 +1,50 @@
 #!/usr/bin/env bash
+[ -z "${RUN_WORKER_SELF:-}" ] && case "$(head -c 65536 "$0" 2>/dev/null)" in *$'\r'*) RUN_WORKER_SELF=$0 exec bash <(tr -d '\r' < "$0") "$@" ;; esac # 줄 끝이 CRLF 로 복사된 사본이면 LF 로 바꿔 다시 실행한다(이 줄은 CRLF 여도 끝이 주석이라 돈다)
 # run-worker — 메인 세션이 다른 회사 작업자(Codex·agy)를 headless 로 부르는 래퍼.
 #
-#   bash <orchestrate skill 폴더>/run-worker <역할> --dir <작업 경로> [--issue <이슈 키>] [--model <모델>] [--effort <강도>] [--new] < 브리프
+#   bash <orchestrate skill 폴더>/run-worker <역할> --dir <작업 경로> [--issue <이슈 키>] [--area <영역>] [--model <모델>] [--effort <강도>] [--new] < 브리프
 #
 #   역할      implement  구현 — Codex(codex exec), 작업 경로 안에서만 쓰기
 #             verify     검증 — agy(agy -p), 읽기만(plan 모드)
 #   --model   작업자 모델. 없으면 역할 기본값(implement: gpt-6.2-sol, verify: gemini-4-hydrogen-medium)
 #   --effort  Codex 추론 강도 low|medium|high|xhigh. 없으면 모델 기본값. agy 는 모델 이름에 강도가 들어 있다
 #   --issue   로그·대화 묶음 이름. 이슈 트래커를 안 쓰면 빼고 부른다(no-issue). 키를 지어내지 않는다
-#   --new     이 이슈·역할·작업 경로의 이전 대화를 이어 가지 않고 새로 시작
+#   --area    같은 작업 경로에서 영역을 나눠 맡길 때 영역 이름(예: backend). 대화를 영역마다 따로 이어 간다
+#   --new     이 이슈·역할·영역·작업 경로의 이전 대화를 이어 가지 않고 새로 시작
 #   브리프    표준 입력으로 넘긴다. 이번 작업의 내용만 적는다. 작업 원칙은 새 대화일 때 래퍼가 앞에 붙인다.
 #
 # 규칙을 여기 한곳에서 강제한다(지침이 아니라 코드로):
 #   - 작업자에는 MCP·사용자 설정을 붙이지 않는다(--ignore-user-config).
 #   - Astra 계열 모델은 쓰지 않는다.
-#   - 같은 이슈·역할·작업 경로는 이전 대화를 이어 간다(캐시·맥락 재사용). 경로가 다르면 새 대화다.
+#   - 같은 이슈·역할·영역·작업 경로는 이전 대화를 이어 간다(캐시·맥락 재사용). 경로가 다르면 새 대화다.
+#     같은 작업 경로에서 implement 는 한 번에 하나만 돈다(변경 집계가 섞이지 않게). 이어 갈 대화가 깨졌으면 기록을 지운다.
 #     이어 갈 때도 쓰기 범위(workspace-write)는 똑같이 건다. 세션 기록을 남기지 않는 옵션은 쓰지 않는다.
 #   - 작업자가 "끝냈다"고 해도 쓰기 거부·명령 거부가 있었으면 완료로 치지 않는다(blocked, 종료 코드 1, 이유는 log_dir/blocked.txt).
 #     Codex 쓰기 범위는 작업 경로와 /tmp 다(Codex workspace-write 기본값). /tmp 쓰기는 막히지 않는다.
 #   - 원본 출력은 ~/.claude-worker-runs/ 에 남긴다(나중에 작업자별 성능 기록용).
 #
 # 표준 출력: 한 줄 JSON {worker, model, session_id, status, result_file, log_dir, usage, changed_files}
-#   status   done / blocked(쓰기·명령 거부) / no_change(implement 인데 작업 경로에 바뀐 파일이 없음) / failed / timeout / unavailable / login_required / network_blocked
+#   status   done / blocked(쓰기·명령 거부) / no_change(implement 인데 작업 경로에 바뀐 파일이 없음) / failed / timeout / unavailable(사용 한도·작업자 미설치) / login_required / network_blocked
 #   changed_files  이번 implement 호출이 작업 경로에서 바꾼 파일 수(실행 전후 비교, git 저장소가 아니면 null)
 # 종료 코드: 0 완료 / 1 작업자가 작업을 끝내지 못함(blocked·no_change·failed — 결과 확인 필요) / 2 사용법 오류
-#            3 작업자를 지금 쓸 수 없음(사용 한도·시간 초과) → 메인은 Claude 쪽으로 대체한다
+#            3 작업자를 지금 쓸 수 없음(사용 한도·시간 초과·작업자 미설치) → 메인은 Claude 쪽으로 대체한다
 #            4 로그인 필요(인증 만료·로그아웃) → 메인은 멈추고 사용자에게 어느 작업자에 로그인할지 알린다
 #            5 네트워크 차단(프록시 403·연결 실패) → 메인은 멈추고 막힌 호스트를 사용자에게 알린다
 set -u
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+SELF=${RUN_WORKER_SELF:-$0}
+usage() { sed -n '3,15p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+for t in jq git timeout sha1sum; do command -v "$t" >/dev/null 2>&1 || { echo "run-worker: $t 가 없다(설치 필요)" >&2; exit 2; }; done
 
 ROLE=${1:-}; [ -n "$ROLE" ] && shift || usage
 case "$ROLE" in -h|--help) usage ;; esac
-DIR=""; ISSUE=""; MODEL=""; EFFORT=""; NEW=0
+DIR=""; ISSUE=""; AREA=""; MODEL=""; EFFORT=""; NEW=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --dir) DIR=${2:-}; shift 2 ;;
-        --issue) ISSUE=${2:-}; shift 2 ;;
-        --model) MODEL=${2:-}; shift 2 ;;
-        --effort) EFFORT=${2:-}; shift 2 ;;
+        --dir|--issue|--area|--model|--effort)
+            [ $# -ge 2 ] || { echo "run-worker: $1 뒤에 값이 없다" >&2; exit 2; }
+            case "$1" in --dir) DIR=$2 ;; --issue) ISSUE=$2 ;; --area) AREA=$2 ;; --model) MODEL=$2 ;; --effort) EFFORT=$2 ;; esac
+            shift 2 ;;
         --new) NEW=1; shift ;;
         -h|--help) usage ;;
         *) echo "run-worker: 모르는 인자 $1" >&2; usage ;;
@@ -52,6 +57,7 @@ case "$ISSUE" in *[!A-Za-z0-9-]*) echo "run-worker: 이슈 키 형식이 이상�
 case "$MODEL" in *astra*|*Astra*) echo "run-worker: Astra 모델은 쓰지 않는다" >&2; exit 2 ;; esac
 case "$EFFORT" in ""|low|medium|high|xhigh) ;; *) echo "run-worker: --effort 는 low|medium|high|xhigh" >&2; exit 2 ;; esac
 case "$MODEL" in *[!A-Za-z0-9._-]*) echo "run-worker: 모델 이름 형식이 이상하다" >&2; exit 2 ;; esac
+case "$AREA" in "") AREA=all ;; *[!A-Za-z0-9._-]*) echo "run-worker: --area 는 영문·숫자·._- 만" >&2; exit 2 ;; esac
 DIR=$(cd "$DIR" && pwd)
 
 BRIEF=$(cat)
@@ -59,8 +65,15 @@ BRIEF=$(cat)
 
 STATE_DIR="$HOME/.claude-worker-state"; mkdir -p "$STATE_DIR"
 DKEY=$(printf '%s' "$DIR" | sha1sum | cut -c1-12)   # 작업 경로마다 대화를 따로 둔다
-STATE="$STATE_DIR/$ISSUE-$ROLE-$DKEY.session"
-LOG_DIR="$HOME/.claude-worker-runs/$ISSUE/$(date +%Y%m%dT%H%M%S)-$$-$ROLE"; mkdir -p "$LOG_DIR"
+STATE="$STATE_DIR/$ISSUE-$ROLE-$AREA-$DKEY.session"
+[ "$AREA" = all ] && [ ! -f "$STATE" ] && [ -f "$STATE_DIR/$ISSUE-$ROLE-$DKEY.session" ] && mv "$STATE_DIR/$ISSUE-$ROLE-$DKEY.session" "$STATE"  # 0.2.11 이전 이름
+# 같은 작업 경로의 implement 는 하나씩만(변경 집계·대화 기록이 섞인다). verify 는 같은 이슈·영역·경로 호출만 하나씩.
+if command -v flock >/dev/null 2>&1; then
+    if [ "$ROLE" = implement ]; then LOCK="$STATE_DIR/implement-$DKEY.lock"; else LOCK="$STATE.lock"; fi
+    exec 9>"$LOCK"
+    flock -n 9 || { echo "run-worker: 같은 작업 경로에서 $ROLE 가 이미 돌고 있다. 끝나기를 기다리거나 그 작업을 멈춘 뒤 다시 부른다" >&2; exit 2; }
+fi
+LOG_DIR="$HOME/.claude-worker-runs/$ISSUE/$(date +%Y%m%dT%H%M%S)-$$-$ROLE-$AREA"; mkdir -p "$LOG_DIR"
 RESULT="$LOG_DIR/result.md"
 # 실행한 명령을 남긴다(새 대화인지 이어 간 대화인지 나중에 확인하려고). 브리프 본문은 brief.md 에 따로 있다.
 cmdlog() { { printf 'mode: %s\n' "$1"; shift; printf 'cmd:'; printf ' %q' "$@"; printf '\n'; } > "$LOG_DIR/cmd.txt"; }
@@ -71,7 +84,7 @@ case "$PREV" in *[!A-Za-z0-9-]*) PREV="" ;; esac
 #   implement: skills/implement/SKILL.md   verify: agents/verify.md   (머리말 frontmatter 는 뗀다)
 # 이어 가는 대화에는 이미 들어 있으므로 다시 붙이지 않는다.
 if [ -z "$PREV" ]; then
-    ROOT=$(cd "$(dirname "$0")/../.." && pwd)  # plugin 루트 (이 파일은 skills/orchestrate/ 에 있다)
+    ROOT=$(cd "$(dirname "$SELF")/../.." && pwd)  # plugin 루트 (이 파일은 skills/orchestrate/ 에 있다)
     if [ "$ROLE" = implement ]; then
         GUIDE="$ROOT/skills/implement/SKILL.md"
         RULES="- 프로젝트 값(스택·경로·명령)은 작업 경로의 \`CLAUDE.md\`와 \`.claude/rules/\`를 읽는다.
@@ -81,17 +94,20 @@ if [ -z "$PREV" ]; then
     else
         GUIDE="$ROOT/agents/verify.md"
         RULES="- 파일을 고치지 않는다. 읽고 보고만 한다.
-- 셸 명령(git·빌드·테스트 포함)을 쓰지 않는다. 이 환경에서는 거부된다. 변경 내용은 아래 「변경 내용(래퍼 첨부)」의 git status·diff 를 보고, 더 필요한 것은 파일을 읽어서 본다. 회귀 단계의 호출부는 「호출부 후보(래퍼 첨부)」에서 시작해, 후보 파일을 읽어 확인한다.
+- 셸 명령(git·빌드·테스트 포함)을 한 번도 부르지 않는다. 이 환경에서는 거부되고, 한 번이라도 부르면 이 검증은 무효 처리된다. 아래 문서가 \`git status\`·\`git diff\`·\`git ls-files\`·\`git grep\` 을 쓰라고 하는 곳은 이 작업자에게 해당하지 않는다. 같은 정보는 브리프 끝의 「변경 내용(래퍼 첨부)」과 「호출부 후보(래퍼 첨부)」에 있고, 더 필요한 것은 파일을 읽어서 본다. 「호출부:」 줄의 찾은 명령 자리에는 「래퍼 첨부」라고 적는다.
 - 테스트를 직접 돌릴 수 없으니 \"테스트 통과\"를 판정 근거로 쓰지 않는다. 테스트 코드가 검증 기준을 담았는지를 읽어서 본다.
 - 프로젝트 값은 작업 경로의 \`CLAUDE.md\`와 \`.claude/rules/\`를 기준으로 본다."
     fi
     [ -f "$GUIDE" ] || { echo "run-worker: 작업 원칙 파일이 없다: $GUIDE" >&2; exit 2; }
-    BODY=$(awk 'NR==1 && /^---$/ {f=1; next} f && /^---$/ {f=0; next} !f' "$GUIDE")
-    BRIEF="$BODY
-
-## 이 작업자에게만
+    BODY=$(awk '{sub(/\r$/,"")} NR==1 && /^---$/ {f=1; next} f && /^---$/ {f=0; next} !f' "$GUIDE")
+    # 작업자 전용 규칙을 원칙 문서보다 앞에 두고, 문서보다 우선한다고 적는다(문서는 Claude 에이전트 기준이라 셸을 쓰라는 곳이 있다).
+    BRIEF="## 이 작업자에게만 (아래 문서보다 우선)
 
 $RULES
+
+---
+
+$BODY
 
 ---
 
@@ -103,22 +119,28 @@ printf '%s\n' "$BRIEF" > "$LOG_DIR/brief.md"
 
 # 작업자 자체를 쓸 수 없는 이유를 가른다. 사람이 할 일(로그인·프록시 허용)은 대체하지 않고 알린다.
 #   login: 인증 만료·로그아웃  network: 프록시 차단·연결 실패  quota: 사용 한도  (해당 없으면 빈 문자열)
+#   숫자는 앞뒤 문맥이 있을 때만 본다(타임스탬프·토큰 수·시각 안의 401·403·429 에 걸리지 않게).
 classify() {
-    if grep -qiE '401|unauthori[sz]ed|not logged in|login required|please (log|sign) ?in|re-?authenticate|token (has )?expired|invalid_grant|refresh token' "$@" 2>/dev/null; then echo login
-    elif grep -qiE '403|Forbidden|tunnel|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|could not resolve host|network is unreachable' "$@" 2>/dev/null; then echo network
-    elif grep -qiE 'usage limit|rate limit|quota|exceeded|429|resource.?exhausted' "$@" 2>/dev/null; then echo quota
+    local t; t=$(cat "$@" 2>/dev/null | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?//g')
+    if printf '%s' "$t" | grep -qiE 'argument list too long|prompt is too long|context (length|window)|maximum context|too many tokens'; then return
+    elif printf '%s' "$t" | grep -qiE '(HTTP[/ ]?[0-9.]* |status( ?code)?["'"'"' :=]+)401([^0-9]|$)|(^|[^0-9])401 unauthori[sz]ed|unauthori[sz]ed|not logged in|login required|please (log|sign) ?in|re-?authenticate|token (has )?expired|invalid_grant|refresh token (is )?(invalid|expired)'; then echo login
+    elif printf '%s' "$t" | grep -viE 'PERMISSION_DENIED' | grep -qiE '(HTTP[/ ]?[0-9.]* |status( ?code)?["'"'"' :=]+)403([^0-9]|$)|(^|[^0-9])403 forbidden|https?://[^ "]*: (forbidden|proxy authentication required)|proxyconnect|tunnel(ing)? (connection )?failed|unable to tunnel|unsuccessful tunnel|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|could not resolve host|network is unreachable'; then echo network
+    elif printf '%s' "$t" | grep -qiE 'usage limit|rate.?limit|quota|(limit|tokens?) (has been |was )?(reached|exceeded)|(HTTP[/ ]?[0-9.]* |status( ?code)?["'"'"' :=]+)429([^0-9]|$)|(^|[^0-9])429 too many|resource.?exhausted'; then echo quota
     fi
 }
 
 # 실패를 분류해 출력하고 종료한다. $1=작업자 $2=모델 $3=세션 $4=사용량 $5=종료 코드, 나머지=볼 로그
 finish_failure() {
     w=$1 m=$2 sid=$3 u=$4 rc=$5; shift 5
+    # 이어 간 대화가 깨졌으면(세션 기록 정리·만료) 기록을 지워, 다음 호출은 새 대화로 시작하게 한다.
+    if [ -n "$PREV" ] && [ -z "$sid" ]; then rm -f "$STATE"; echo "run-worker: 이어 간 대화($PREV)가 실패해 대화 기록을 지웠다. 다음 호출은 새 대화로 시작한다" >> "$LOG_DIR/stderr.log"; echo "resume_failed: yes" >> "$LOG_DIR/cmd.txt"; fi
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then emit "$w" "$m" "$sid" timeout "$u"; exit 3; fi
+    if [ "$rc" -eq 127 ]; then emit "$w" "$m" "$sid" unavailable "$u"; exit 3; fi   # 작업자 실행 파일 없음
     case "$(classify "$@")" in
         login) emit "$w" "$m" "$sid" login_required "$u"; exit 4 ;;
         network) emit "$w" "$m" "$sid" network_blocked "$u"; exit 5 ;;
         quota) emit "$w" "$m" "$sid" unavailable "$u"; exit 3 ;;
     esac
-    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then emit "$w" "$m" "$sid" timeout "$u"; exit 3; fi
     emit "$w" "$m" "$sid" failed "$u"; exit 1
 }
 
@@ -139,10 +161,11 @@ in_git() { git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; }
 snap() {
     local top; top=$(git -C "$DIR" rev-parse --show-toplevel) || return
     printf 'HEAD %s\n' "$(git -C "$DIR" rev-parse -q --verify HEAD 2>/dev/null)"
-    git -C "$DIR" -c core.quotePath=false status --porcelain --untracked-files=all -- . | while IFS= read -r l; do
-        p=${l:3}; p=${p##* -> }
+    git -C "$DIR" status --porcelain=v1 -z --untracked-files=all -- . | while IFS= read -r -d '' l; do
+        st=${l:0:2}; p=${l:3}
+        case "$st" in R*|C*) IFS= read -r -d '' _orig ;; esac   # -z 에서 이름 바꾸기는 다음 필드가 원래 경로
         if [ -f "$top/$p" ]; then h=$(sha1sum < "$top/$p" | cut -c1-12); else h=gone; fi
-        printf '%s\t%s %s\n' "$p" "${l:0:2}" "$h"
+        printf '%s\t%s %s\n' "$p" "$st" "$h"
     done | sort
 }
 # 두 스냅숏 사이에 바뀐 파일 수(커밋했으면 커밋에 들어간 파일도 센다)
@@ -157,17 +180,20 @@ count_changed() { # before after
 }
 
 # 작업 경로의 변경 내용(git status·diff·새 파일 내용)을 마크다운으로 낸다. 너무 크면 자른다.
-CHANGES_LIMIT=${RUN_WORKER_DIFF_LIMIT:-200000}
+#   경로는 모두 작업 경로(--dir) 기준이다. 잠금 파일(lockfile)은 diff 를 빼고 status 줄로만 남긴다(크기만 크고 읽을 것이 없다).
+CHANGES_LIMIT=${RUN_WORKER_DIFF_LIMIT:-60000}
+NOLOCK=(':(exclude,glob)**/pnpm-lock.yaml' ':(exclude,glob)**/package-lock.json' ':(exclude,glob)**/yarn.lock' ':(exclude,glob)**/*.lockfile')
 changes_md() {
     in_git || { echo "(git 저장소가 아니라 변경 내용을 첨부하지 못했다. 파일을 직접 읽어서 본다.)"; return; }
+    local G=(git -C "$DIR" -c core.quotePath=false)
     {
-        echo '### git status --short'; echo '```'; git -C "$DIR" status --short -- . ; echo '```'
-        echo; echo '### git diff HEAD'; echo '```diff'
-        git -C "$DIR" diff HEAD --ignore-cr-at-eol -- . 2>/dev/null || { git -C "$DIR" diff --cached -- .; git -C "$DIR" diff -- .; }
+        echo '### git status --short (작업 경로 기준)'; echo '```'; "${G[@]}" status --short -- . ; echo '```'
+        echo; echo '### git diff HEAD (작업 경로 기준, 잠금 파일 제외)'; echo '```diff'
+        "${G[@]}" diff HEAD --relative --ignore-cr-at-eol -- . "${NOLOCK[@]}" 2>/dev/null || { "${G[@]}" diff --cached --relative -- . "${NOLOCK[@]}"; "${G[@]}" diff --relative -- . "${NOLOCK[@]}"; }
         echo '```'
-        git -C "$DIR" ls-files --others --exclude-standard -z -- . | while IFS= read -r -d '' f; do
+        "${G[@]}" ls-files --others --exclude-standard -z -- . | while IFS= read -r -d '' f; do
             [ -f "$DIR/$f" ] || continue
-            if [ "$(wc -c < "$DIR/$f")" -gt 50000 ] || ! grep -Iq . "$DIR/$f" 2>/dev/null; then
+            if [ "$(wc -c < "$DIR/$f")" -gt 30000 ] || ! grep -Iq . "$DIR/$f" 2>/dev/null; then
                 echo; echo "### 새 파일 $f (크거나 바이너리라 내용 생략)"; continue
             fi
             echo; echo "### 새 파일 $f"; echo '```'; cat "$DIR/$f"; echo; echo '```'
@@ -182,40 +208,58 @@ changes_md() {
 }
 
 # 바뀐 이름과 바뀐 파일의 호출부 후보를 마크다운으로 낸다. agy 는 셸이 없어 스스로 찾지 못한다.
-#   이름: diff 의 +/- 줄·구간 머리(@@ … @@ 뒤의 둘러싼 함수)와 새 파일에서 function·class·def·export const·public …( 같은 선언을 뽑아 git grep -n -w
-#   파일: 그 파일을 가져오는 곳 — 경로 문자열('./price.mjs'·"../price") 또는 import·from 줄의 같은 이름
-CALLERS_LIMIT=${RUN_WORKER_CALLERS_LIMIT:-30000}
+#   파일: 그 파일을 가져오는 곳 — 경로 문자열('./price.mjs'·"../price"·"@/lib/api") 또는 import·from 줄의 같은 이름(Java·Python)
+#   이름: diff 의 +/- 줄(1순위)과 구간 머리(@@ … @@ 뒤의 둘러싼 함수)·새 파일(2순위)에서 선언을 뽑아 git grep -n -w
+#   구간 머리는 언어별 함수 머리 규칙으로 뽑는다(저장소는 건드리지 않고 이 호출에만 attributes 를 준다).
+CALLERS_LIMIT=${RUN_WORKER_CALLERS_LIMIT:-20000}
+DECL_RE='(function\*?|class|def|fun|interface|enum|record|struct|trait)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*|export[[:space:]]+(default[[:space:]]+)?(async[[:space:]]+)?(const|let|var|function)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*|(public|protected|private|internal)[^=;(]*[[:space:]][A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(|^[[:space:]]*(static[[:space:]]+|async[[:space:]]+|get[[:space:]]+|set[[:space:]]+)*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\([^;]*\)[[:space:]]*(:[^{]*)?(throws[^{]*)?\{'
+# JS·TS 함수 머리 규칙(git 기본 규칙은 0열 줄만 본다). 첫 줄은 제외 규칙(키워드로 시작하는 줄), 그다음이 머리로 볼 줄.
+TWJS_FUNC=$'!^[ \t]*(if|for|while|switch|catch|return|else|do|try|with)([^A-Za-z0-9_$]|$)\n^((export[ \t]+)?(default[ \t]+)?(async[ \t]+)?(function\\*?|class)[ \t]+[A-Za-z_$][A-Za-z0-9_$]*.*|(export[ \t]+)?(const|let|var)[ \t]+[A-Za-z_$][A-Za-z0-9_$]*[ \t]*=.*|[ \t]+(static[ \t]+|async[ \t]+|get[ \t]+|set[ \t]+|public[ \t]+|private[ \t]+|protected[ \t]+)*[A-Za-z_$][A-Za-z0-9_$]*[ \t]*\\([^;]*\\)[ \t]*(:[^{]*)?\\{.*)$'
+decl_names() { # 표준 입력의 코드 줄에서 선언 이름을 나온 순서대로
+    grep -oE "$DECL_RE" | sed -E 's/[[:space:]]*\(.*$//; s/[[:space:]]+$//' | awk '{print $NF}' \
+        | grep -E '^[A-Za-z_][A-Za-z0-9_]{2,}$' | grep -vxE 'if|for|while|switch|catch|return|function|new|else|try|synchronized|super|this|constructor|main|test|describe|it'
+}
 callers_md() {
     in_git || return
-    local files names f n stem esc hits
-    files=$( { git -C "$DIR" -c core.quotePath=false diff HEAD --name-only -- . 2>/dev/null
-               git -C "$DIR" -c core.quotePath=false ls-files --others --exclude-standard -- .; } | sort -u | head -20)
+    local G=(git -C "$DIR" -c core.quotePath=false) files names f n stem esc hits attrs
+    attrs="$LOG_DIR/gitattributes"
+    printf '%s\n' '*.java diff=java' '*.kt diff=kotlin' '*.py diff=python' '*.go diff=golang' '*.rs diff=rust' '*.cs diff=csharp' \
+        '*.php diff=php' '*.rb diff=ruby' '*.js diff=tw-js' '*.jsx diff=tw-js' '*.mjs diff=tw-js' '*.cjs diff=tw-js' '*.ts diff=tw-js' '*.tsx diff=tw-js' > "$attrs"
+    local GD=("${G[@]}" -c core.attributesFile="$attrs" \
+        -c "diff.tw-js.xfuncname=$TWJS_FUNC")
+    files=$( { "${G[@]}" diff HEAD --relative --name-only -- . "${NOLOCK[@]}" 2>/dev/null; "${G[@]}" ls-files --others --exclude-standard -- .; } | awk '!seen[$0]++' | head -20)
     [ -n "$files" ] || return
-    names=$( { git -C "$DIR" diff HEAD -U0 -- . 2>/dev/null | grep -E '^([+-]|@@)' | grep -vE '^(\+\+\+|---) ' | sed -E 's/^@@[^@]*@@//'
-               git -C "$DIR" -c core.quotePath=false ls-files --others --exclude-standard -- . | while IFS= read -r f; do
-                   [ -f "$DIR/$f" ] && [ "$(wc -c < "$DIR/$f")" -le 50000 ] && grep -Iq . "$DIR/$f" 2>/dev/null && cat "$DIR/$f"
-               done; } \
-        | grep -oE '(function\*?|class|def|interface|enum)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*|export[[:space:]]+(default[[:space:]]+)?(async[[:space:]]+)?(const|let|var|function)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*|(public|protected|private)[^=;(]*[[:space:]][A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(' \
-        | sed -E 's/[[:space:]]*\($//' | awk '{print $NF}' | grep -E '^[A-Za-z_][A-Za-z0-9_]{2,}$' | sort -u | head -20)
+    names=$( { "${GD[@]}" diff HEAD --relative -U0 -- . "${NOLOCK[@]}" 2>/dev/null | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' | cut -c2- | decl_names
+               "${GD[@]}" diff HEAD --relative -U0 -- . "${NOLOCK[@]}" 2>/dev/null | grep -E '^@@' | sed -E 's/^@@[^@]*@@//' | decl_names
+               "${G[@]}" ls-files --others --exclude-standard -- . | while IFS= read -r f; do
+                   [ -f "$DIR/$f" ] && [ "$(wc -c < "$DIR/$f")" -le 30000 ] && grep -Iq . "$DIR/$f" 2>/dev/null && decl_names < "$DIR/$f"
+               done; } | awk '!seen[$0]++' | head -20)
     {
-        echo "래퍼가 바뀐 이름을 \`git grep -n -w\`로, 바뀐 파일을 가져오는 곳을 import 경로로 찾은 후보다. 이름을 뽑는 규칙이 단순해서 빠지거나 섞인 것이 있을 수 있다. 호출부마다 바뀐 시그니처·반환·예외에 깨지지 않는지 보고, 결과의 「호출부:」 줄에 적는다."
-        for n in $names; do
-            hits=$(git -C "$DIR" grep -n -w -e "$n" -- . 2>/dev/null | head -40)
-            echo; echo "### git grep -n -w $n"; echo '```'; printf '%s\n' "${hits:-(없음)}"; echo '```'
-        done
+        echo "래퍼가 바뀐 파일을 가져오는 곳(import 경로)과 바뀐 이름(\`git grep -n -w\`)을 찾은 후보다. 이름을 뽑는 규칙이 단순해서 빠지거나 섞인 것이 있을 수 있다. 호출부마다 바뀐 시그니처·반환·예외에 깨지지 않는지 보고, 결과의 「호출부:」 줄에 적는다."
         while IFS= read -r f; do
             stem=${f##*/}; stem=${stem%.*}; [ ${#stem} -ge 3 ] || continue
+            case "$stem" in index|page|layout|route|main|__init__|mod|lib|utils|types) continue ;; esac   # 흔한 이름은 경로로 찾으면 잡음뿐이다
             esc=$(printf '%s' "$stem" | sed 's/[][\.*^$+?(){}|]/\\&/g')
-            hits=$(git -C "$DIR" grep -n -E -e "[/'\"]${esc}(\.[A-Za-z]+)?['\"]" \
-                   -e "^[[:space:]]*(import|from)[[:space:]](.*[^A-Za-z0-9_])?${esc}([^A-Za-z0-9_]|\$)" -- . 2>/dev/null | head -40)
-            echo; echo "### ${f##*/} 를 가져오는 곳"; echo '```'; printf '%s\n' "${hits:-(없음)}"; echo '```'
+            hits=$("${G[@]}" grep -n -E -e "[/'\"]${esc}(\.[A-Za-z]+)?['\"]" \
+                   -e "^[[:space:]]*(import|from)[[:space:]](.*[^A-Za-z0-9_])?${esc}([^A-Za-z0-9_]|\$)" -- . 2>/dev/null | head -30 | head -c 1500)
+            echo; echo "### ${f} 를 가져오는 곳"; echo '```'; printf '%s\n' "${hits:-(없음)}"; echo '```'
         done <<< "$files"
+        for n in $names; do
+            hits=$("${G[@]}" grep -n -w -e "$n" -- . 2>/dev/null | head -30 | head -c 1500)
+            echo; echo "### git grep -n -w $n"; echo '```'; printf '%s\n' "${hits:-(없음)}"; echo '```'
+        done
     } > "$LOG_DIR/callers.md"
     if [ "$(wc -c < "$LOG_DIR/callers.md")" -gt "$CALLERS_LIMIT" ]; then
         head -c "$CALLERS_LIMIT" "$LOG_DIR/callers.md"; echo; echo '```'; echo "(호출부 후보가 ${CALLERS_LIMIT}바이트를 넘어 여기서 잘랐다.)"
     else
         cat "$LOG_DIR/callers.md"
     fi
+}
+
+# 도구 출력에서 "쓰기 거부된 절대경로"만 뽑는다. 작업 경로와 /tmp 아래(쓰기 허용)는 빼고, 코드 속 글자(정규식 등)는 절대경로가 아니라 걸리지 않는다.
+ro_paths() {
+    grep -oE "'?/[^\"\\\\ :']{1,200}'?: Read-only file system" | sed -E "s/^'//; s/'?: Read-only file system$//" \
+        | awk -v d="$DIR/" 'index($0 "/", d) != 1 && $0 !~ /^\/tmp(\/|$)/' | sort -u | sed 's/$/: Read-only file system/'
 }
 
 if [ "$ROLE" = implement ]; then
@@ -251,8 +295,7 @@ if [ "$ROLE" = implement ]; then
     [ -n "$RF" ] && tail -n +$((ROLL_SKIP + 1)) "$RF" | grep -E '"type":"(custom_tool_call_output|function_call_output)"' > "$LOG_DIR/tool-outputs.jsonl"
     { grep -ohiE '[^"]{0,160}(patch rejected|blocked by read-only sandbox|rejected by user approval)[^"]{0,80}' "$LOG_DIR/stderr.log" 2>/dev/null
       grep -oE '"type":"file_change".*"status":"failed"' "$LOG_DIR/events.jsonl" 2>/dev/null | cut -c1-240
-      grep -ohE '"aggregated_output":"[^"]*Read-only file system' "$LOG_DIR/events.jsonl" 2>/dev/null | grep -oE '[^"\\ ]{1,200}: Read-only file system' | sort -u
-      grep -ohE '[^"\\ ]{1,200}: Read-only file system' "$LOG_DIR/tool-outputs.jsonl" 2>/dev/null | sort -u
+      { grep -ohE '"aggregated_output":"[^"]*Read-only file system' "$LOG_DIR/events.jsonl" 2>/dev/null; cat "$LOG_DIR/tool-outputs.jsonl" 2>/dev/null; } | ro_paths
     } > "$LOG_DIR/blocked.txt"
     if [ -s "$LOG_DIR/blocked.txt" ]; then emit codex "$MODEL" "$SID" blocked "${USAGE:-null}"; exit 1; fi
     rm -f "$LOG_DIR/blocked.txt"
@@ -281,9 +324,17 @@ $(changes_md)
 
 $(callers_md)"
 printf '%s\n' "$BRIEF" > "$LOG_DIR/brief.md"
-ARGS=(-p "$BRIEF" --output-format json --model "$MODEL" --mode plan --print-timeout 900s --log-file "$LOG_DIR/agy.log")
+# 브리프를 명령줄 인자 하나로 넘긴다. Linux 는 인자 하나를 128KiB 까지만 받으므로, 크면 파일로 두고 읽게 한다.
+ARG_LIMIT=${RUN_WORKER_ARG_LIMIT:-100000}
+if [ "$(wc -c < "$LOG_DIR/brief.md")" -gt "$ARG_LIMIT" ]; then
+    PROMPT="이번 작업 지시는 파일 $LOG_DIR/brief.md 에 있다(길어서 파일로 넘긴다). 이 파일을 처음부터 끝까지 파일 읽기 도구로 모두 읽고(길면 나눠 읽는다), 그 지시대로만 답한다. 셸 명령은 쓰지 않는다."
+    ARGS=(-p "$PROMPT" --add-dir "$LOG_DIR"); BRIEF_MODE=file
+else
+    ARGS=(-p "$BRIEF"); BRIEF_MODE=inline
+fi
+ARGS+=(--output-format json --model "$MODEL" --mode plan --print-timeout 900s --log-file "$LOG_DIR/agy.log")
 [ -n "$PREV" ] && ARGS+=(--conversation "$PREV")
-LARGS=("${ARGS[@]}"); LARGS[1]="<brief.md>"
+LARGS=("${ARGS[@]}"); [ "$BRIEF_MODE" = inline ] && LARGS[1]="<brief.md>"
 if [ -n "$PREV" ]; then cmdlog resume agy "${LARGS[@]}"; else cmdlog new agy "${LARGS[@]}"; fi
 timeout --kill-after=30 960 agy "${ARGS[@]}" < /dev/null > "$LOG_DIR/output.json" 2> "$LOG_DIR/stderr.log"
 rc=$?

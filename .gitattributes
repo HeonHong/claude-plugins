@@ -1,0 +1,4 @@
+# 플러그인 파일은 어느 OS 에서 받아도 LF 로 둔다(Windows git 의 autocrlf 로 CRLF 가 되면 bash 스크립트가 깨진다).
+* text=auto eol=lf
+*.png binary
+*.jpg binary
