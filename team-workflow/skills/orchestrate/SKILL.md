@@ -5,7 +5,7 @@ description: 코드를 고치는 작업(버그 수정·기능·개선·리팩터
 
 # 코드 작업 절차
 
-메인은 위임하고 판단한다. 계획은 Claude 기본 `Plan` 에이전트, 구현은 Codex, 1차 검증은 agy, 2차 검증은 Claude `verify` 에이전트가 한다. Codex·agy는 이 skill 폴더의 `run-worker`로 부른다. 이 skill을 불렀을 때 보이는 "Base directory for this skill" 경로를 붙여 `bash <그 경로>/run-worker …`로 실행한다(PATH에 없고, 원격으로 복사될 때 실행 권한이 빠지므로 항상 `bash`로 부른다).
+메인은 위임하고 판단한다. 계획은 Claude 기본 `Plan` 에이전트, 구현은 Codex, 1차 검증은 agy, 2차 검증은 Claude `verify` 에이전트, merge 뒤 화면 검증은 `verify-screen` 에이전트가 한다. Codex·agy는 이 skill 폴더의 `run-worker`로 부른다. 이 skill을 불렀을 때 보이는 "Base directory for this skill" 경로를 붙여 `bash <그 경로>/run-worker …`로 실행한다(PATH에 없고, 원격으로 복사될 때 실행 권한이 빠지므로 항상 `bash`로 부른다).
 
 ```
 계획(Plan) → 이슈 정리 → 워크트리 → 구현(run-worker implement, 영역별) → 검증(agy → Claude verify) → 커밋 전 테스트(메인) → 커밋 → push(사용자, 또는 허락받은 메인) → merge(사용자) → dev 배포 확인 → 화면 검증 → 완료
@@ -114,7 +114,7 @@ bash <skill 폴더>/run-worker implement|verify --dir <작업 경로> [--issue <
 
 사용자가 merge했다고 알려 오면:
 1. 프로젝트 규칙에 적힌 방법으로 dev 배포에 이번 merge가 반영됐는지 확인한다. 아직이면 기다렸다가 다시 본다.
-2. 계획의 「화면 시나리오」가 있으면 `verify-e2e`에 dev URL·merge 커밋·시나리오와 시나리오마다 로그인할 테스트 계정 역할(또는 로그인 없음)을 넘긴다(`screen-e2e-verify` skill). 모바일 너비는 창 크기 조절로만 확인하게 하고, 안 되면 "모바일 레이아웃 미검증"으로 보고하게 한다. `verify-e2e`는 플러그인이 아니라 프로젝트가 정의하는 에이전트다(`.claude/agents/verify-e2e.md`). 프로젝트에 없으면 메인이 `screen-e2e-verify` skill대로 직접 확인한다. 브리프에 그 skill의 「브라우저 조작」 규칙(JavaScript 실행 도구 금지)을 그대로 넣는다. 로컬 서버로 대신 확인하지 않는다.
+2. 계획의 「화면 시나리오」가 있으면 `verify-screen` 에이전트(이 플러그인)에 dev URL·merge 커밋·시나리오와 시나리오마다 로그인할 테스트 계정 역할(또는 로그인 없음)을 넘긴다. dev 주소·테스트 계정 위치·알려진 함정은 에이전트가 프로젝트 규칙에서 읽으므로 브리프에 옮겨 적지 않는다. 사용자가 여럿 얽힌 시나리오는 사용자마다 따로 부른다(에이전트는 격리 세션을 하나만 쓴다). 에이전트를 쓸 수 없으면(Chrome 미연결 등) 메인이 `screen-e2e-verify` skill대로 직접 확인한다. 로컬 서버로 대신 확인하지 않는다.
 3. 🟢면 완료 코멘트를 남기고 완료 처리. 🔴면 3번부터 다시. 🟡면 내용을 알리고 완료하지 않은 채 후속 항목(또는 새 이슈)으로 남긴다. ⚪(확인 못 함)면 사유별로: 배포 미반영 의심이면 1번부터 다시, 접속·조작이 막혔으면 "dev 화면 미검증(사유)"으로 남기고 알린다(완료 처리하지 않는다).
 4. 스크린샷을 찍었으면 사용자 규칙에 스크린샷 정리 절차가 있는지 보고 따른다.
 
