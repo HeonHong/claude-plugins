@@ -1,5 +1,5 @@
 // guard-verify-shell 테스트. 명령은 실행하지 않고 hook 의 판정만 본다.
-// 실행: node --test team-workflow/tests/guard-verify-shell.test.js
+// 실행: node --test multi-agent-workflow/tests/guard-verify-shell.test.js
 const baseTest = require('node:test');
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
@@ -11,7 +11,7 @@ const HOOK = path.resolve(__dirname, '..', 'hooks', 'guard-verify-shell.js');
 const SKIP = fs.existsSync(HOOK) ? false : 'hooks/ 가 없는 사본(데스크톱 원격 동기화가 hook 을 빼는 경우)';
 const test = (name, fn) => baseTest(name, { skip: SKIP }, fn);
 
-function decide(command, agentType = 'team-workflow:verify') {
+function decide(command, agentType = 'multi-agent-workflow:verify') {
     const input = { session_id: 't', tool_name: 'Bash', tool_input: { command } };
     if (agentType) input.agent_type = agentType;
     const r = spawnSync('node', [HOOK], { input: JSON.stringify(input), encoding: 'utf8' });
@@ -107,7 +107,7 @@ test('다른 에이전트·메인 세션의 명령은 보지 않는다', () => {
 });
 
 test('Bash 가 아닌 도구·깨진 입력은 그냥 통과', () => {
-    const r = spawnSync('node', [HOOK], { input: JSON.stringify({ tool_name: 'Read', agent_type: 'team-workflow:verify', tool_input: {} }), encoding: 'utf8' });
+    const r = spawnSync('node', [HOOK], { input: JSON.stringify({ tool_name: 'Read', agent_type: 'multi-agent-workflow:verify', tool_input: {} }), encoding: 'utf8' });
     assert.equal(r.stdout, '');
     const b = spawnSync('node', [HOOK], { input: '{깨짐', encoding: 'utf8' });
     assert.equal(b.status, 0); assert.equal(b.stdout, '');

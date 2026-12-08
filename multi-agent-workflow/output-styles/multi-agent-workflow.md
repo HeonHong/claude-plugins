@@ -1,5 +1,5 @@
 ---
-name: Team Workflow
+name: Multi-Agent Workflow
 description: 메인 세션 업무 방식 — 오케스트레이션, 이슈 트래커, 확인한 만큼만 보고, 디자인 승인, 사용자에게 쓰는 글
 force-for-plugin: true
 keep-coding-instructions: true

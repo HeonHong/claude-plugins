@@ -64,7 +64,7 @@ for (const agent of ["Plan"]) {
 }
 
 test("verify 에이전트는 status·diff 와 찾기(ls-files·grep)만", () => {
-    for (const agent of ["verify", "team-workflow:verify"]) {
+    for (const agent of ["verify", "multi-agent-workflow:verify"]) {
         assert.strictEqual(decide("git diff", agent), "allow");
         assert.strictEqual(decide("git grep -n pointsFor", agent), "allow");
         assert.strictEqual(decide("git ls-files --others --exclude-standard", agent), "allow");

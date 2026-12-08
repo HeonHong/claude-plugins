@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// guard-verify-shell — 플러그인의 검증 에이전트(team-workflow:verify)가 셸에서 읽기 전용 git 만 쓰게 한다.
+// guard-verify-shell — 플러그인의 검증 에이전트(multi-agent-workflow:verify)가 셸에서 읽기 전용 git 만 쓰게 한다.
 //
 // 검증은 코드를 고치지 않고, 빌드·테스트·코드 실행도 하지 않는다(agents/verify.md). 지시문만으로는
 // 테스트를 돌려 버리는 일이 있었다(2026-12-07 서버 E2E: npm test 실행). 그래서 코드로 막는다.
@@ -10,7 +10,7 @@
 // 다른 에이전트·메인 세션의 명령은 보지 않는다.
 'use strict';
 
-const AGENTS = new Set(['team-workflow:verify']);
+const AGENTS = new Set(['multi-agent-workflow:verify']);
 const ALLOWED_SUB = new Set(['status', 'diff', 'ls-files', 'grep']);
 // --output: 파일을 덮어쓴다 / --ext-diff·--textconv: 외부 프로그램 실행 / -O·--open-files-in-pager: 찾은 파일을 프로그램으로 연다
 // git 은 긴 옵션의 앞부분만 써도 받는다(--open= → --open-files-in-pager=). 그래서 이 이름들의 앞부분이면 막는다.

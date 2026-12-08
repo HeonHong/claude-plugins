@@ -1,5 +1,5 @@
 // run-worker 테스트. 진짜 codex·agy 대신 가짜 실행 파일을 PATH 앞에 둔다(토큰을 쓰지 않는다).
-// 실행: node --test team-workflow/tests/run-worker.test.js
+// 실행: node --test multi-agent-workflow/tests/run-worker.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

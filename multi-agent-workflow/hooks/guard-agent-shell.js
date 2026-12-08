@@ -66,7 +66,7 @@ const MAIN_ALLOW_CANDIDATE = [
 // 구현을 대신하는 general-purpose·조회용 Explore 는 목록에 없으므로 셸을 못 쓴다.
 //
 //   Plan   : Claude 기본 Plan 에이전트. 이력·원인 추적을 계획 단계에서 직접 하기 위해.
-//   verify : team-workflow plugin 의 검증 에이전트. 무엇이 바뀌었는지 보는 status·diff 와,
+//   verify : multi-agent-workflow plugin 의 검증 에이전트. 무엇이 바뀌었는지 보는 status·diff 와,
 //            바뀐 메서드의 호출부를 찾는 ls-files·grep 만. 이 빌드에는 Glob·Grep 도구가 없어 찾기를 git 으로 한다.
 const GIT_READONLY = [
     "git status",
@@ -93,7 +93,7 @@ const AGENT_ALLOW = {
     "Plan": GIT_READONLY.concat(["curl"]), // Claude 기본 Plan 에이전트 (PO 결정 2026-12-04)
     // plugin 에이전트는 agent_type 이 "plugin:이름" 으로 올 수 있어 두 형태를 모두 둔다.
     "verify": ["git status", "git diff", "git ls-files", "git grep"],
-    "team-workflow:verify": ["git status", "git diff", "git ls-files", "git grep"],
+    "multi-agent-workflow:verify": ["git status", "git diff", "git ls-files", "git grep"],
 };
 
 // --- curl 옵션 검사 ---
@@ -289,7 +289,7 @@ if (!rules || rules.length === 0) {
         "빌드·테스트·커밋은 메인이 합니다. 파일 읽기는 `Read`, 수정이 맡겨졌다면 `Edit`·`Write` 를 쓰십시오.\n" +
         "테스트를 돌리지 못했으면 「테스트 미실행(셸 차단)」이라고 적어 반환하십시오. 메인이 커밋 전에 돌립니다.\n\n" +
         "우회를 시도하지 마십시오. 셸이 꼭 필요하다면 그 이유와 필요한 명령을 작업 결과에 적어 메인에 반환하십시오. " +
-        "사용자가 team-workflow plugin 의 `hooks/guard-agent-shell.js` `AGENT_ALLOW` 에 등재해야 풀립니다.",
+        "사용자가 multi-agent-workflow plugin 의 `hooks/guard-agent-shell.js` `AGENT_ALLOW` 에 등재해야 풀립니다.",
         {caller: caller, kind: "no-shell", cmd: cmd.slice(0, 120)}
     );
 }
@@ -328,7 +328,7 @@ if (bad) {
         "`\n\n" +
         (agent
             ? "우회하지 말고 메인에 사유를 반환하십시오."
-            : "이 명령이 꼭 필요하면 사용자에게 team-workflow plugin 의 `hooks/guard-agent-shell.js` `MAIN_ALLOW` 등재를 요청하십시오. 우회하지 마십시오."),
+            : "이 명령이 꼭 필요하면 사용자에게 multi-agent-workflow plugin 의 `hooks/guard-agent-shell.js` `MAIN_ALLOW` 등재를 요청하십시오. 우회하지 마십시오."),
         {caller: caller, kind: "not-allowed", cmd: bad.slice(0, 120)}
     );
 }
