@@ -1,5 +1,7 @@
 // PreToolUse hook (Edit|Write): 서브에이전트의 하네스 파일 수정을 차단한다.
 //
+// 등록: plugin hooks/hooks.json 과 HEON-DEV 사용자 설정(~/.claude/settings.json) 두 곳(guard-agent-shell.js 머리말 참고).
+//
 // 규칙: 서브에이전트는 `.claude/` 아래 하네스 파일(규칙·hook·스킬·에이전트 정의)을 고칠 수 없다.
 //
 // 왜 필요한가:

@@ -1,7 +1,27 @@
 {
-  "description": "team-workflow:verify 에이전트의 Bash 명령을 읽기 전용 git(status·diff·ls-files·grep)으로 제한한다. 다른 에이전트와 메인 세션의 명령은 보지 않는다. 데스크톱 앱의 SSH 원격 세션은 플러그인을 복사할 때 hooks/ 를 뺄 수 있다(공식 문서: 안전장치로 의존하지 말 것). 그때는 verify.md 지침이 유일한 제한이므로, 꼭 막아야 하는 프로젝트는 프로젝트 .claude/settings.json 에도 같은 hook 을 둔다.",
+  "description": "PreToolUse 가드 3개. guard-agent-shell: 호출 주체별 셸 허용 목록(메인 무제한, Plan 은 읽기 전용 git·조회용 curl, verify 는 git status·diff·ls-files·grep, 그 밖의 서브에이전트는 셸 금지). guard-agent-edits: 서브에이전트의 .claude/ 하네스 파일 수정 차단. guard-verify-shell: verify 셸 제한(옵션까지 엄격히). 데스크톱 앱 SSH 세션은 plugin 을 복사할 때 hooks/ 를 빼므로, HEON-DEV 는 같은 두 가드를 사용자 설정(~/.claude/settings.json)에도 등록한다.",
   "hooks": {
     "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-agent-shell.js\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-agent-edits.js\"",
+            "timeout": 10
+          }
+        ]
+      },
       {
         "matcher": "Bash",
         "hooks": [

@@ -1,5 +1,8 @@
 // PreToolUse hook (Bash|PowerShell): 호출 주체별로 셸 사용을 제한한다.
 //
+// 등록: plugin hooks/hooks.json 과 HEON-DEV 사용자 설정(~/.claude/settings.json) 두 곳.
+// 데스크톱 앱 SSH 세션은 plugin 을 복사할 때 hooks/ 를 빼므로 사용자 설정이 그 세션을 맡는다(둘 다 돌아도 판정은 같다).
+//
 // 왜 hook 인가:
 //   permissions 는 프로젝트 전체 정책이라 "메인은 되고 에이전트는 안 된다" 를 쓸 수 없다.
 //   (deny 를 넣으면 메인까지 같이 막힌다 — 실측 확인됨)
@@ -283,10 +286,10 @@ if (!rules || rules.length === 0) {
         "**서브에이전트는 셸(`Bash`·`PowerShell`)을 사용할 수 없습니다.** (에이전트: `" +
         caller +
         "`)\n\n" +
-        "빌드·테스트는 턴 종료 시 검증 게이트(`verify-loop.sh`)가 자동으로 실행하고, 커밋은 사용자가 직접 합니다.\n" +
-        "파일 읽기는 `Read`, 검색은 `Grep`·`Glob`, 수정은 `Edit`·`Write` 를 쓰십시오.\n\n" +
+        "빌드·테스트·커밋은 메인이 합니다. 파일 읽기는 `Read`, 수정이 맡겨졌다면 `Edit`·`Write` 를 쓰십시오.\n" +
+        "테스트를 돌리지 못했으면 「테스트 미실행(셸 차단)」이라고 적어 반환하십시오. 메인이 커밋 전에 돌립니다.\n\n" +
         "우회를 시도하지 마십시오. 셸이 꼭 필요하다면 그 이유와 필요한 명령을 작업 결과에 적어 메인에 반환하십시오. " +
-        "사용자가 `.claude/hooks/guard-agent-shell.js` 의 `AGENT_ALLOW` 에 해당 명령을 등재해야 풀립니다.",
+        "사용자가 team-workflow plugin 의 `hooks/guard-agent-shell.js` `AGENT_ALLOW` 에 등재해야 풀립니다.",
         {caller: caller, kind: "no-shell", cmd: cmd.slice(0, 120)}
     );
 }
@@ -325,7 +328,7 @@ if (bad) {
         "`\n\n" +
         (agent
             ? "우회하지 말고 메인에 사유를 반환하십시오."
-            : "이 명령이 꼭 필요하면 사용자에게 `.claude/hooks/guard-agent-shell.js` 의 `MAIN_ALLOW` 등재를 요청하십시오. 우회하지 마십시오."),
+            : "이 명령이 꼭 필요하면 사용자에게 team-workflow plugin 의 `hooks/guard-agent-shell.js` `MAIN_ALLOW` 등재를 요청하십시오. 우회하지 마십시오."),
         {caller: caller, kind: "not-allowed", cmd: bad.slice(0, 120)}
     );
 }
