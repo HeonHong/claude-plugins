@@ -18,8 +18,9 @@ function setup(t, fakes) {
     fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n{ echo "$@" | tr '\\n' ' ' | sed 's/ $//'; echo; } >> "${base}/${name}.args"\n${body}\n`, { mode: 0o755 });
   }
   const git = (...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
-  const run = (args, brief = '할 일') => {
-    const r = spawnSync('bash', [BIN, ...args], { input: brief, encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } });
+  // 운영체제 판정은 RUN_WORKER_OS 로 고정한다(Windows 에서 돌려도 결과가 같게). 작업자 지정값은 비운다.
+  const run = (args, brief = '할 일', env = {}) => {
+    const r = spawnSync('bash', [BIN, ...args], { input: brief, encoding: 'utf8', env: { ...process.env, RUN_WORKER_CODEX_BIN: '', RUN_WORKER_AGY_BIN: '', RUN_WORKER_OS: 'linux', HOME: home, PATH: `${bin}:${process.env.PATH}`, ...env } });
     let out = null; try { out = JSON.parse(r.stdout.trim().split('\n').pop()); } catch {}
     return { status: r.status, out, stderr: r.stderr };
   };
@@ -313,9 +314,6 @@ test('실패 분류: 타임스탬프·토큰 수 속 숫자에 속지 않고, �
   assert.equal(quota.run(['implement', '--dir', quota.dir]).status, 3);
   const slow = setup(t, { codex: `cat > /dev/null; echo 'Unable to tunnel' >&2; exit 124` });
   const s = slow.run(['implement', '--dir', slow.dir]); assert.equal(s.status, 3); assert.equal(s.out.status, 'timeout');
-  const missing = setup(t, {});
-  const m = spawnSync('bash', [BIN, 'implement', '--dir', missing.dir], { input: 'x', encoding: 'utf8', env: { ...process.env, HOME: path.join(missing.base, 'home'), PATH: `${path.join(missing.base, 'bin')}:/usr/bin:/bin` } });
-  if (!fs.existsSync('/usr/bin/codex') && !fs.existsSync('/bin/codex')) { assert.equal(m.status, 3, m.stderr); }
 });
 
 test('쓰기 거부 판정: 작업 경로·/tmp 아래와 코드 속 글자는 거부로 치지 않는다', t => {
@@ -368,4 +366,71 @@ test('verify: 들여쓴 메서드 본문만 바뀌어도 메서드 이름으로 
   assert.match(sec, /### git grep -n -w calcTotal\n```\n[\s\S]*Use\.java:1:/);
   assert.match(sec, /### git grep -n -w total\n/);
   assert.doesNotMatch(sec, /### git grep -n -w (for|if)\n/);
+});
+
+// 작업자 찾기: PATH 밖에 설치된 작업자를 못 찾아 "사용 한도(3)"로 조용히 대체되던 일이 있었다.
+// PATH 를 비우면 node 가 bash 를 못 찾으므로(특히 Windows) bash 는 절대경로로 부른다.
+const BASH = process.platform === 'win32' ? spawnSync('bash', ['-c', 'cygpath -w "$(command -v bash)"'], { encoding: 'utf8' }).stdout.trim() : 'bash';
+// 래퍼가 꼭 쓰는 도구(jq·git·timeout·sha1sum)가 있는 폴더만 PATH 에 둔다. 그 폴더에 작업자가 있으면 이 기기에서는 건너뛴다.
+const TOOL_DIRS = [...new Set(['/usr/bin', '/bin', ...spawnSync('bash', ['-c', 'for t in jq git timeout sha1sum; do dirname "$(command -v $t)"; done'], { encoding: 'utf8' }).stdout.trim().split(/\s*\n/)])];
+const bare = (t) => { // PATH·HOME 이 비어 있는 기기 흉내. 실제 기기의 설치 위치가 끼지 않게 한다.
+  const s = setup(t, {}); const home = path.join(s.base, 'home');
+  const env = { RUN_WORKER_CODEX_BIN: '', RUN_WORKER_AGY_BIN: '', RUN_WORKER_OS: 'linux', HOME: home, APPDATA: '', PATH: [path.join(s.base, 'bin'), ...TOOL_DIRS].join(':') };
+  const go = (args, extra = {}) => { const r = spawnSync(BASH, [BIN, ...args], { input: '할 일', encoding: 'utf8', env: { ...process.env, ...env, ...extra } });
+    let out = null; try { out = JSON.parse(r.stdout.trim().split('\n').pop()); } catch {} return { status: r.status, out, stderr: r.stderr, stdout: r.stdout }; };
+  const fake = (p, body) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, `#!/usr/bin/env bash\necho "$@" >> "${p}.args"\n${body}\n`, { mode: 0o755 }); };
+  return { ...s, home, go, fake };
+};
+const onSystem = n => spawnSync('bash', ['-c', `PATH='${TOOL_DIRS.join(':')}' command -v ${n}`]).status === 0;
+
+test('작업자를 못 찾으면 부르지 않고 not_found(6), 찾아본 곳과 고치는 법을 알린다', t => {
+  const b = bare(t);
+  if (onSystem('codex') || onSystem('agy')) return t.skip('이 기기 /usr/bin 에 작업자가 있다');
+  const m = b.go(['implement', '--dir', b.dir]);
+  assert.equal(m.status, 6, m.stderr); assert.equal(m.out.status, 'not_found'); assert.equal(m.out.worker, 'codex');
+  assert.match(m.stderr, /codex 를 못 찾았다/); assert.match(m.stderr, /RUN_WORKER_CODEX_BIN/); assert.match(m.stderr, /\.local\/bin\/codex/);
+  const v = b.go(['verify', '--dir', b.dir]);
+  assert.equal(v.status, 6); assert.match(v.stderr, /\.gemini\/bin\/agy/);
+});
+
+test('PATH 밖 알려진 위치(~/.gemini/bin/agy, ~/.local/bin/codex)에서 작업자를 찾는다', t => {
+  const b = bare(t);
+  b.fake(path.join(b.home, '.gemini/bin/agy'), AGY_OK);
+  b.fake(path.join(b.home, '.local/bin/codex'), CODEX_OK);
+  const v = b.go(['verify', '--dir', b.dir]);
+  assert.equal(v.status, 0, v.stderr); assert.match(fs.readFileSync(path.join(v.out.log_dir, 'worker.txt'), 'utf8'), /\.gemini\/bin\/agy/);
+  const i = b.go(['implement', '--dir', b.dir]);
+  assert.equal(i.status, 0, i.stderr); assert.ok(fs.existsSync(path.join(b.home, '.local/bin/codex.args')));
+});
+
+test('RUN_WORKER_*_BIN 지정값이 PATH 보다 먼저고, 틀린 지정은 다른 곳으로 넘어가지 않고 not_found', t => {
+  const b = bare(t);
+  const mine = path.join(b.base, 'tools/my-agy'); b.fake(mine, AGY_OK);
+  b.fake(path.join(b.base, 'bin/agy'), `echo PATH의 agy 가 불렸다 >&2; exit 9`);
+  const v = b.go(['verify', '--dir', b.dir], { RUN_WORKER_AGY_BIN: mine });
+  assert.equal(v.status, 0, v.stderr); assert.ok(fs.existsSync(mine + '.args'));
+  const w = b.go(['verify', '--dir', b.dir], { RUN_WORKER_AGY_BIN: path.join(b.base, 'tools/없음') });
+  assert.equal(w.status, 6); assert.match(w.stderr, /RUN_WORKER_AGY_BIN=.*실행 파일이 아니다/);
+});
+
+test('doctor: 작업자마다 찾은 경로·버전, 못 찾은 것은 찾아본 곳을 내고 6으로 끝난다', t => {
+  const b = bare(t);
+  if (onSystem('codex')) return t.skip('이 기기 /usr/bin 에 codex 가 있다');
+  b.fake(path.join(b.home, '.gemini/bin/agy'), `echo 1.5.22`);
+  const d = b.go(['doctor']);
+  assert.equal(d.status, 6, d.stderr);
+  assert.equal(d.out.agy.found, true); assert.equal(d.out.agy.version, '1.5.22'); assert.match(d.out.agy.path, /\.gemini\/bin\/agy$/);
+  assert.equal(d.out.codex.found, false); assert.match(d.out.codex.searched, /^PATH, /);
+  b.fake(path.join(b.home, '.local/bin/codex'), `echo codex-cli 9.9`);
+  const ok = b.go(['doctor']); assert.equal(ok.status, 0); assert.equal(ok.out.codex.version, 'codex-cli 9.9');
+});
+
+test('Windows 에서는 인자 한도를 20000바이트로 낮춰, 32K 명령줄 한도에 걸리기 전에 파일로 넘긴다', t => {
+  const { run, dir, args } = setup(t, { agy: AGY_OK });
+  const brief = '계획 ' + '가'.repeat(10000);   // 약 30KB: Linux 는 인자로, Windows 는 파일로
+  run(['verify', '--dir', dir, '--new'], brief);
+  assert.doesNotMatch(args('agy').split('\n')[0], /--add-dir/);
+  const w = run(['verify', '--dir', dir, '--new'], brief, { RUN_WORKER_OS: 'MINGW64_NT-10.0' });
+  assert.equal(w.status, 0, w.stderr);
+  assert.match(args('agy').split('\n')[1], /--add-dir/); assert.ok(args('agy').split('\n')[1].length < 2000);
 });
