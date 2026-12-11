@@ -52,9 +52,9 @@ test('implement: Codex 를 사용자 설정 없이 부르고, 두 번째부터�
   assert.equal(fs.readFileSync(first.out.result_file, 'utf8').trim(), '결과');
   assert.match(args('codex'), /^exec -s workspace-write --ignore-user-config --json -m gpt-6.2-sol/);
   run(['implement', '--dir', dir, '--issue', 'AGSAAS-1', '--model', 'gpt-6.1-sol']);
-  assert.match(args('codex').split('\n')[1], /^exec resume --ignore-user-config --json -m gpt-6.1-sol -c sandbox_mode="workspace-write" -o .+ t-111 -$/);
+  assert.match(args('codex').split('\n')[1], /^exec resume --ignore-user-config --json -m gpt-6.1-sol -c sandbox_mode="workspace-write" -c approval_policy="never" -o .+ t-111 -$/);
   run(['implement', '--dir', dir, '--issue', 'AGSAAS-1', '--new', '--model', 'gpt-6-luna', '--effort', 'low']);
-  assert.match(args('codex').split('\n')[2], /^exec -s workspace-write --ignore-user-config --json -m gpt-6-luna -c model_reasoning_effort="low"/);
+  assert.match(args('codex').split('\n')[2], /^exec -s workspace-write --ignore-user-config --json -m gpt-6-luna -c model_reasoning_effort="low" -c approval_policy="never"/);
 });
 
 test('이슈 키 없이 부르면 no-issue 로 묶고, 같은 작업 경로는 대화를 이어 간다', t => {
@@ -433,4 +433,14 @@ test('Windows 에서는 인자 한도를 20000바이트로 낮춰, 32K 명령줄
   const w = run(['verify', '--dir', dir, '--new'], brief, { RUN_WORKER_OS: 'MINGW64_NT-10.0' });
   assert.equal(w.status, 0, w.stderr);
   assert.match(args('agy').split('\n')[1], /--add-dir/); assert.ok(args('agy').split('\n')[1].length < 2000);
+});
+
+test('implement: 승인 요청 없이(never) 돌리고, Windows 에서는 사용자 설정 대신 windows.sandbox 를 직접 넘긴다', t => {
+  const { run, dir, args } = setup(t, { codex: CODEX_OK });
+  run(['implement', '--dir', dir, '--new']);
+  assert.match(args('codex').split('\n')[0], /-c approval_policy="never"/); assert.doesNotMatch(args('codex'), /windows\.sandbox/);
+  run(['implement', '--dir', dir, '--new'], '할 일', { RUN_WORKER_OS: 'MINGW64_NT-10.0' });
+  assert.match(args('codex').split('\n')[1], /-c approval_policy="never" -c windows\.sandbox="elevated" -C /);
+  run(['implement', '--dir', dir], '할 일', { RUN_WORKER_OS: 'MINGW64_NT-10.0', RUN_WORKER_CODEX_WINDOWS_SANDBOX: 'unelevated' });
+  assert.match(args('codex').split('\n')[2], /^exec resume .*-c windows\.sandbox="unelevated" -o /);
 });

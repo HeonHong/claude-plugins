@@ -332,6 +332,10 @@ if [ "$ROLE" = implement ]; then
     cd "$DIR" || exit 2
     require_worker codex
     EOPT=(); [ -n "$EFFORT" ] && EOPT=(-c "model_reasoning_effort=\"$EFFORT\"")
+    # 헤드리스라 승인 요청에 답할 사람이 없다(요청하면 그대로 거부된다). 승인 없이 샌드박스 안에서만 돌린다.
+    #   Windows 는 --ignore-user-config 로 사용자 설정의 [windows] sandbox 가 빠지면 셸 명령이 모두 "blocked by policy" 로 막힌다.
+    POPT=(-c 'approval_policy="never"')
+    [ "$IS_WIN" = 1 ] && POPT+=(-c "windows.sandbox=\"${RUN_WORKER_CODEX_WINDOWS_SANDBOX:-elevated}\"")
     # Codex 세션 기록(rollout)에 실제 도구 출력이 남는다. 이어 가는 대화면 이번 호출 전 줄 수를 적어 두고 그 뒤만 본다.
     CX_SESS="${CODEX_HOME:-$HOME/.codex}/sessions"
     rollout() { [ -n "$1" ] && find "$CX_SESS" -name "rollout-*-$1.jsonl" 2>/dev/null | head -1; }
@@ -339,13 +343,13 @@ if [ "$ROLE" = implement ]; then
     in_git && snap > "$LOG_DIR/before.snap"
     if [ -n "$PREV" ]; then
         # resume 에는 -s·-C 가 없다. 쓰기 범위는 설정값으로 똑같이 걸고, 작업 경로는 위의 cd 로 맞춘다.
-        cmdlog resume codex exec resume --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" -c 'sandbox_mode="workspace-write"' -o "$RESULT" "$PREV" - "< brief.md"
+        cmdlog resume codex exec resume --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" -c 'sandbox_mode="workspace-write"' "${POPT[@]}" -o "$RESULT" "$PREV" - "< brief.md"
         printf '%s' "$BRIEF" | timeout --kill-after=30 1800 "$WORKER_BIN" exec resume --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" \
-            -c 'sandbox_mode="workspace-write"' \
+            -c 'sandbox_mode="workspace-write"' "${POPT[@]}" \
             -o "$RESULT" "$PREV" - > "$LOG_DIR/events.jsonl" 2> "$LOG_DIR/stderr.log"
     else
-        cmdlog new codex exec -s workspace-write --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" -C "$DIR" -o "$RESULT" - "< brief.md"
-        printf '%s' "$BRIEF" | timeout --kill-after=30 1800 "$WORKER_BIN" exec -s workspace-write --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" \
+        cmdlog new codex exec -s workspace-write --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" "${POPT[@]}" -C "$DIR" -o "$RESULT" - "< brief.md"
+        printf '%s' "$BRIEF" | timeout --kill-after=30 1800 "$WORKER_BIN" exec -s workspace-write --ignore-user-config --json -m "$MODEL" "${EOPT[@]}" "${POPT[@]}" \
             -C "$DIR" -o "$RESULT" - > "$LOG_DIR/events.jsonl" 2> "$LOG_DIR/stderr.log"
     fi
     rc=$?
